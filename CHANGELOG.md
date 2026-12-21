@@ -5,6 +5,39 @@ All notable changes to Neon Genie are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses semantic versioning.
 
+## [4.1.0] — 2026-12-21
+
+Declarative recipes, generalized structural contradiction analysis (fixture-free
+in production CLI), read-only learning-ledger advisory feedback, and
+cross-harness portable skill exports. Artifact schema stays **1.3.0**.
+
+### Added
+
+- **Declarative recipe engine** (`templates/recipes/*.recipe.json` + 178-line
+  `scripts/recipe_run.py`, down from 1,065 lines): All 11 recipes now live as
+  Hub-allowlisted JSON manifests; fixed a latent missing `logic_label` schema
+  bug in `zero-option-executable`.
+- **Generalized structural clause analyzer** (`scripts/ng/compose/clause_analyzer.py`):
+  Detects policy-ban conflicts, multi-surface vs single-runtime scope clashes,
+  and routing-default contradictions without any fixture lookup table.
+  Production operator commands (`do scan`, `do compose`) default to
+  `include_fixture_replay=False`; legacy v3.29 fixture replay remains isolated
+  for bake-off regression compatibility.
+- **Live learning-ledger advisory feedback** (`scripts/ng/learning_memory.py`):
+  `do gate --ledger <path>` and `do compose --ledger <path>` surface matching
+  past failure modes (`buyer_failure`, `distribution_failure`,
+  `brittle_integration`, etc.) as non-blocking `PROPOSED` warnings
+  (`auto_apply_forbidden: true`).
+- **Cross-harness portable exporter** (`scripts/ng/harness_export.py`,
+  `scripts/export_harness.py`, `docs/HARNESS_PORTABILITY.md`):
+  `do export-harness --target antigravity|claude|codex|cursor|openclaw|generic`
+  builds and self-verifies a standalone zero-dependency skill bundle with thin
+  target adapters and no unit-test bloat.
+
+### Changed
+
+- VERSION **4.1.0**. Research user agent `neon-genie-research/4.1`.
+
 ## [4.0.0] — 2026-12-21
 
 Architecture decoupling, security/privacy hardening, CI repair, and first-class

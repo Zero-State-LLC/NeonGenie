@@ -34,6 +34,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Exit non-zero (2) if secret-like patterns are found in notes",
     )
+    parser.add_argument(
+        "--fixture-compat",
+        action="store_true",
+        help="Include legacy v3.29 bake-off fixture replay (off by default)",
+    )
     args = parser.parse_args(argv)
 
     if not args.notes.is_file():
@@ -41,11 +46,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     text = args.notes.read_text(encoding="utf-8")
-    scan = scan_input_notes(text)
+    scan = scan_input_notes(text, include_fixture_replay=args.fixture_compat)
     privacy = scan_preflight(text)
 
     report = {
         "notes_path": str(args.notes),
+        "scanner_mode": "fixture_compat" if args.fixture_compat else "general",
         "authority": "advisory_only",
         "grants_execution": False,
         "checked": scan["checked"],

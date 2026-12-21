@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0.0",
+  "name": "zero-option-executable",
+  "brief": "examples/zero-option-with-skills.brief.yaml",
+  "default_profiles": [
+    "core",
+    "zero_option"
+  ],
+  "packet_filename": "zero-option-packet.json",
+  "packet_type": "zero_option",
+  "receipt": {
+    "status": "PROPOSED",
+    "promotion_state": "TESTABLE",
+    "not_computable": null
+  },
+  "packet": {
+    "constraints": [
+      "no capital",
+      "7 day window"
+    ],
+    "capabilities": [
+      "writing",
+      "existing audience channel",
+      "public portfolio"
+    ],
+    "opportunities": [
+      {
+        "name": "paid micro-audit from existing network",
+        "proof": "first paid engagement or honest no",
+        "window_days": 7
+      }
+    ],
+    "shadow_flags": [],
+    "system_state": "OPTIONALITY",
+    "micro_loop": {
+      "narrative": "Use only declared skills/access",
+      "action": "Offer one bounded paid diagnostic to known warm contacts",
+      "result": "cash or documented refusal",
+      "reinforcement": "log outcome; no fictional pipeline"
+    },
+    "completion_proof": "Paid engagement booked or written refusal within 7 days",
+    "logic_label": "effectual",
+    "proof_path": [
+      "list warm contacts from declared access",
+      "send one bounded paid diagnostic offer",
+      "record cash or refusal",
+      "append learning ledger (proof_obtained or proof_failed)"
+    ],
+    "status": "PROPOSED",
+    "authority": "advisory_only",
+    "grants_execution": false
+  },
+  "extra": {
+    "outcome": "PROPOSED_MICRO_LOOP"
+  }
+}

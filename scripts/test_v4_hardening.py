@@ -179,6 +179,109 @@ class V4HardeningTests(unittest.TestCase):
             gate_data = json.loads(gate_proc.stdout)
             self.assertTrue(gate_data["ok"])
 
+    def test_v41_generalized_clause_analyzer_without_fixture_replay(self) -> None:
+        from ng.compose.note_scanner import scan_input_notes
+
+        novel_notes = (
+            "The free onboarding tool proposes a paid checkout link funnel for solo users.\n"
+            "Marketplace rules state upsells and checkout links are not allowed.\n"
+            "The SDK promises coverage across all four platforms simultaneously.\n"
+            "Compliance mandates a single runtime for deployment.\n"
+            "High-risk invoices must use `manual_hold`.\n"
+            "Support ops default to `auto_skip`, not `manual_hold`.\n"
+        )
+        result = scan_input_notes(novel_notes, include_fixture_replay=False)
+        summaries = " ".join(row["summary"] for row in result["findings"]).lower()
+        self.assertGreaterEqual(len(result["findings"]), 3, result["findings"])
+        self.assertIn("conflicts with an explicit ban", summaries)
+        self.assertIn("all four platforms", summaries)
+        self.assertIn("manual_hold", summaries)
+
+    def test_v41_declarative_recipes_all_execute(self) -> None:
+        import recipe_run
+
+        self.assertGreaterEqual(len(recipe_run.RECIPES), 11)
+        for name in ("product-audit", "zero-option-executable", "opportunity", "commercial"):
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertEqual(recipe_run.RECIPES[name](Path(tmp)), 0)
+
+    def test_v41_learning_ledger_feedback_surfaces_advisory_warnings(self) -> None:
+        cli = [sys.executable, str(SCRIPT_DIR / "neon_genie.py")]
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "learning-ledger.jsonl"
+            learn_proc = subprocess.run(
+                [
+                    *cli,
+                    "do",
+                    "learn",
+                    "--class",
+                    "buyer_failure",
+                    "--summary",
+                    "Warm network diagnostic failed when economic buyer and seat pricing were unverified.",
+                    "--profiles",
+                    "opportunity_mining,commercial",
+                    "--ledger",
+                    str(ledger),
+                ],
+                cwd=SKILL_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(learn_proc.returncode, 0, learn_proc.stderr + learn_proc.stdout)
+
+            sample_path = SKILL_ROOT / "examples/packets/sample-opportunity-v13.packet.json"
+            gate_proc = subprocess.run(
+                [
+                    *cli,
+                    "do",
+                    "gate",
+                    "--packet",
+                    str(sample_path),
+                    "--type",
+                    "opportunity",
+                    "--ledger",
+                    str(ledger),
+                    "--json",
+                ],
+                cwd=SKILL_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(gate_proc.returncode, 0, gate_proc.stderr + gate_proc.stdout)
+            report = json.loads(gate_proc.stdout)
+            self.assertTrue(report["ok"])
+            self.assertGreaterEqual(report["learning_warning_count"], 1)
+            warn = report["learning_warnings"][0]
+            self.assertEqual(warn["observation_class"], "buyer_failure")
+            self.assertEqual(warn["canon_status"], "PROPOSED")
+            self.assertTrue(warn["auto_apply_forbidden"])
+
+    def test_v41_cross_harness_portable_export(self) -> None:
+        cli = [sys.executable, str(SCRIPT_DIR / "neon_genie.py")]
+        for target, expected_adapter in (
+            ("antigravity", "README_HARNESS.md"),
+            ("claude", "CLAUDE.md"),
+            ("cursor", ".cursor/rules/neon-genie.mdc"),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp) / f"bundle-{target}"
+                proc = subprocess.run(
+                    [*cli, "do", "export-harness", "--target", target, "--out", str(dest), "--json"],
+                    cwd=SKILL_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+                data = json.loads(proc.stdout)
+                self.assertTrue(data["ok"])
+                self.assertTrue(data["verified"])
+                self.assertTrue((dest / expected_adapter).is_file())
+                self.assertTrue((dest / "HARNESS.json").is_file())
+                self.assertEqual(list((dest / "scripts").glob("test_*.py")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

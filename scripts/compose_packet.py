@@ -186,6 +186,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Redact secret-like patterns in notes instead of failing closed",
     )
+    parser.add_argument(
+        "--ledger",
+        type=Path,
+        default=None,
+        help="Optional local learning-ledger.jsonl for advisory failure-mode warnings",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON summary")
     args = parser.parse_args(argv)
 
@@ -230,15 +236,21 @@ def main(argv: list[str] | None = None) -> int:
         schema_id=schema_id,
         handoff=handoff,
         kill_criteria=list(base.get("kill_criteria") or []),
+        include_fixture_replay=False,
     )
     packet_name = f"{args.packet_type}.packet.json"
     packet_path = out / packet_name
     written = write_packet(packet_path, composed)
 
-    gate_report = evaluate_packet(written, packet_type=args.packet_type, strict_authority=True)
-    write_json(out / "gate-report.json", gate_report)
-
     profiles = ["core", "privacy", "opportunity_mining" if args.packet_type == "opportunity" else "commercial"]
+    gate_report = evaluate_packet(
+        written,
+        packet_type=args.packet_type,
+        strict_authority=True,
+        ledger_path=args.ledger,
+        profiles=profiles,
+    )
+    write_json(out / "gate-report.json", gate_report)
     route = {"selected": profiles, "source": "compose"}
     write_json(out / "profile-route.json", route)
 
@@ -271,6 +283,8 @@ def main(argv: list[str] | None = None) -> int:
         "page_words": (written.get("page_budget") or {}).get("main_word_count"),
         "gate_ok": gate_report["ok"],
         "failed_gates": gate_report["failed_gates"],
+        "learning_warning_count": gate_report.get("learning_warning_count", 0),
+        "learning_warnings": gate_report.get("learning_warnings", []),
         "authority": "advisory_only",
         "grants_execution": False,
     }

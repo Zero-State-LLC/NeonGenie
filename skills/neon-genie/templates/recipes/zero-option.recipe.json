@@ -1,0 +1,43 @@
+{
+  "schema_version": "1.0.0",
+  "name": "zero-option",
+  "brief": "examples/zero-option.brief.yaml",
+  "default_profiles": [
+    "core",
+    "zero_option"
+  ],
+  "packet_filename": "zero-option-packet.json",
+  "packet_type": "zero_option",
+  "receipt": {
+    "status": "NOT_COMPUTABLE",
+    "promotion_state": "NOT_COMPUTABLE",
+    "not_computable": "capabilities,access,opportunities"
+  },
+  "packet": {
+    "constraints": [
+      "no capital",
+      "no fictional resources"
+    ],
+    "capabilities": [],
+    "opportunities": [],
+    "shadow_flags": [
+      "NON_EXECUTION",
+      "FICTIONAL_RESOURCE_RISK_IF_INVENTED"
+    ],
+    "system_state": "NOT_COMPUTABLE",
+    "status": "NOT_COMPUTABLE",
+    "reason": "No executable capabilities or access supplied",
+    "completion_proof": "NOT_COMPUTABLE: no skills/access to prove first cash",
+    "logic_label": "effectual",
+    "proof_path": [
+      "declare skills and access",
+      "re-run zero-option-executable recipe or Hermes zero_option profile"
+    ],
+    "authority": "advisory_only",
+    "grants_execution": false
+  },
+  "extra": {
+    "outcome": "NOT_COMPUTABLE",
+    "gate": "G"
+  }
+}

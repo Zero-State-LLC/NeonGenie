@@ -58,6 +58,10 @@ def main() -> int:
             ["do", "recipe", "--name", "product-audit", "--out", "out/neon-genie/doctor-product-audit"],
         ),
         (
+            "recipe smoke: zero-option-executable",
+            ["do", "recipe", "--name", "zero-option-executable", "--out", "out/neon-genie/doctor-zero-option-executable"],
+        ),
+        (
             "recipe smoke: commercial",
             ["do", "recipe", "--name", "commercial", "--out", "out/neon-genie/doctor-commercial"],
         ),

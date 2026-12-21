@@ -1,7 +1,7 @@
 ---
 name: neon-genie
 description: Audit products and opportunities with labeled evidence.
-version: 4.0.0
+version: 4.1.0
 author: Daniel Meyer (scrimshawlife-ctrl), Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -81,12 +81,13 @@ terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do run --reci
 terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do scan --notes notes.md")
 terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do compose --notes notes.md --out out/neon-genie/idea")
 terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do gate --packet out/neon-genie/idea/opportunity.packet.json --type opportunity")
+terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do export-harness --target antigravity --out out/neon-genie/export-antigravity")
 terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do privacy --json")
 terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do eval")
 terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do test")
 ```
 
-Jobs: `doctor` (full smoke), `wizard` (guided packaging), `privacy` (resolved boundary), `check` (skill integrity), `run` (brief/recipe → envelope), `scan` (notes contradiction & secret scan), `compose` (notes → validated 1.3.0 workspace + sidecar), `gate` (unified fail-closed Gate Engine audit), `capabilities` (JSON surface), `dist` (hub mirrors), `recipe` (named example), `route` / `validate` / `receipt` / `envelope`, `test` (all unit & audit suites), `eval` / `transcripts`, `behavioral` / `runtime`, `learn` / `reconcile` (PROPOSED ledger only), `release-check`.
+Jobs: `doctor` (full smoke), `wizard` (guided packaging), `privacy` (resolved boundary), `check` (skill integrity), `run` (brief/recipe → envelope), `scan` (notes contradiction & secret scan), `compose` (notes → validated 1.3.0 workspace + sidecar), `gate` (unified fail-closed Gate Engine audit + optional `--ledger` advisory memory), `export-harness` (portable bundle for Antigravity/Claude/Codex/Cursor/OpenClaw), `capabilities` (JSON surface), `dist` (hub mirrors), `recipe` (declarative named example), `route` / `validate` / `receipt` / `envelope`, `test` (all unit & audit suites), `eval` / `transcripts`, `behavioral` / `runtime`, `learn` / `reconcile` (PROPOSED ledger only), `release-check`.
 
 ## Procedure
 
@@ -473,6 +474,7 @@ Hermes Hub installs only `SKILL.md` plus **explicitly path-referenced** files un
 - `scripts/compose_packet.py`
 - `scripts/distribution_spine.py`
 - `scripts/doctor.py`
+- `scripts/export_harness.py`
 - `scripts/firecrawl_client.py`
 - `scripts/gate_audit.py`
 - `scripts/hermes_runtime_smoke.py`
@@ -483,13 +485,16 @@ Hermes Hub installs only `SKILL.md` plus **explicitly path-referenced** files un
 - `scripts/ng/__init__.py`
 - `scripts/ng/compose/__init__.py`
 - `scripts/ng/compose/assemble.py`
+- `scripts/ng/compose/clause_analyzer.py`
 - `scripts/ng/compose/constants.py`
 - `scripts/ng/compose/kill_math.py`
 - `scripts/ng/compose/note_scanner.py`
 - `scripts/ng/compose/page_budget.py`
 - `scripts/ng/compose/validators.py`
 - `scripts/ng/gate_engine.py`
+- `scripts/ng/harness_export.py`
 - `scripts/ng/io_utils.py`
+- `scripts/ng/learning_memory.py`
 - `scripts/ng/net_guard.py`
 - `scripts/ng/schema_validator.py`
 - `scripts/ng/secrets.py`
@@ -515,6 +520,17 @@ Hermes Hub installs only `SKILL.md` plus **explicitly path-referenced** files un
 - `scripts/validate_hermes_skill.py`
 - `scripts/validate_packet.py`
 - `scripts/wizard.py`
+- `templates/recipes/agentic.recipe.json`
+- `templates/recipes/audit.recipe.json`
+- `templates/recipes/capital-sprint.recipe.json`
+- `templates/recipes/commercial.recipe.json`
+- `templates/recipes/evidence.recipe.json`
+- `templates/recipes/fragmentation.recipe.json`
+- `templates/recipes/memetic.recipe.json`
+- `templates/recipes/opportunity.recipe.json`
+- `templates/recipes/product-audit.recipe.json`
+- `templates/recipes/zero-option-executable.recipe.json`
+- `templates/recipes/zero-option.recipe.json`
 - `templates/request.yaml`
 <!-- END HUB_SUPPORT_FILES -->
 

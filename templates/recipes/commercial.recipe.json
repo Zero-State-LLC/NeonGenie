@@ -1,0 +1,122 @@
+{
+  "schema_version": "1.0.0",
+  "name": "commercial",
+  "brief": "examples/commercial.brief.yaml",
+  "default_profiles": [
+    "core",
+    "commercial"
+  ],
+  "packet_filename": "commercial-simulation.stub.json",
+  "packet_type": "commercial",
+  "receipt": {
+    "status": "PROPOSED",
+    "promotion_state": "CONCEPTUAL",
+    "not_computable": "buyer_map,firm_price,revenue_scenarios"
+  },
+  "packet": {
+    "buyer_map": {
+      "user": "NOT_COMPUTABLE_until_declared",
+      "beneficiary": "NOT_COMPUTABLE_until_declared",
+      "economic_buyer": "NOT_COMPUTABLE_until_declared",
+      "buyer": "NOT_COMPUTABLE_until_declared",
+      "payer": "NOT_COMPUTABLE_until_declared",
+      "authorizer": "NOT_COMPUTABLE_until_declared",
+      "risk_bearer": "NOT_COMPUTABLE_until_declared",
+      "evidence_refs": [],
+      "note": "Gate C: do not collapse roles without evidence"
+    },
+    "pricing_model": {
+      "status": "PROPOSED_SCAFFOLD",
+      "shape": "fixed diagnostic fee + optional follow-on",
+      "model_type": "not_computable",
+      "firm_price": "NOT_COMPUTABLE",
+      "assumptions": "Fee band unknown until buyer and cite exist",
+      "claim_label": "NOT_COMPUTABLE",
+      "evidence_refs": [],
+      "label": "SPECULATIVE without buyer + cite"
+    },
+    "cost_scenarios": {
+      "conservative": "NOT_COMPUTABLE",
+      "balanced": "NOT_COMPUTABLE",
+      "aggressive": "NOT_COMPUTABLE"
+    },
+    "revenue_scenarios": {
+      "conservative": "NOT_COMPUTABLE",
+      "balanced": "NOT_COMPUTABLE",
+      "aggressive": "NOT_COMPUTABLE"
+    },
+    "distribution": {
+      "primary": "warm network / existing relationships",
+      "label": "SPECULATIVE until operator confirms access"
+    },
+    "risks": [
+      "buyer/beneficiary conflation",
+      "fabricated market size",
+      "pricing without completion proof"
+    ],
+    "completion_proof": "Named buyer + accepted price band OR honest NOT_COMPUTABLE after DataRequest",
+    "proof_path": [
+      "satisfy buyer_budget_authority DataRequest",
+      "separate commercial roles with evidence",
+      "cite public pricing comps or mark SPECULATIVE",
+      "append learning ledger on first sale attempt"
+    ],
+    "authority": "advisory_only",
+    "grants_execution": false,
+    "promotion_state": "CONCEPTUAL"
+  },
+  "attach_offline": {
+    "schema_id": "neon-genie/commercial-simulation",
+    "handoff": {
+      "summary": "Separate buyer from beneficiary before any price is proposed.",
+      "steps": [
+        "Satisfy the buyer DataRequest.",
+        "Keep firm price NOT_COMPUTABLE until a cite exists."
+      ],
+      "first_commit": {
+        "touch": [
+          "operator notes on who pays versus who benefits"
+        ],
+        "done_when": "buyer_map roles are separated or still marked NOT_COMPUTABLE",
+        "test_to_write": "Assert firm_price stays NOT_COMPUTABLE while the buyer DataRequest is open",
+        "owner_role": "operator"
+      }
+    },
+    "kill_criteria": [
+      {
+        "criterion_id": "kc-named-buyer",
+        "metric": "named_buyer_count",
+        "threshold": 1,
+        "comparison": "lt",
+        "check_date": "2026-10-15",
+        "data_source": "operator DataRequest log for buyer_budget_authority",
+        "claim_label": "SPECULATIVE",
+        "role": "guardrail",
+        "derivation": {
+          "formula": "identity",
+          "inputs": {
+            "value": 1
+          },
+          "depends_on": [
+            "value"
+          ]
+        }
+      }
+    ]
+  },
+  "data_requests": [
+    {
+      "request_id": "dr-buyer-budget",
+      "field": "buyer_budget_authority",
+      "why_decision_critical": "Cannot separate buyer vs beneficiary or set firm price without budget authority",
+      "sensitivity": "private",
+      "suggested_source": "Operator CRM or stakeholder interview notes",
+      "blocks_promotion": true,
+      "status": "open"
+    }
+  ],
+  "extra": {
+    "outcome": "SCAFFOLD_WITH_DATA_REQUEST",
+    "gate": "C"
+  }
+}

@@ -28,12 +28,15 @@ def attach_v12(
     handoff: dict[str, Any],
     kill_criteria: list[dict[str, Any]],
     adapter: research_mode.ResearchAdapter | None = None,
+    include_fixture_replay: bool = True,
 ) -> dict[str, Any]:
     """Return a schema 1.3.0 packet. Does not invent buyers, revenue, or prices."""
     out = dict(packet)
     out["schema_id"] = schema_id
     out["schema_version"] = SCHEMA_VERSION
-    out["input_contradictions"] = scan_input_notes(notes)
+    out["input_contradictions"] = scan_input_notes(
+        notes, include_fixture_replay=include_fixture_replay
+    )
     research = research_mode.run_idea_research(
         research_policy, queries, adapter=adapter
     )
@@ -170,6 +173,7 @@ def attach_offline(
     schema_id: str,
     handoff: dict[str, Any],
     kill_criteria: list[dict[str, Any]],
+    include_fixture_replay: bool = True,
 ) -> dict[str, Any]:
     """Packaging-recipe path. Does not call an adapter."""
     return attach_v12(
@@ -180,4 +184,5 @@ def attach_offline(
         schema_id=schema_id,
         handoff=handoff,
         kill_criteria=kill_criteria,
+        include_fixture_replay=include_fixture_replay,
     )

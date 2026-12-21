@@ -33,6 +33,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Skip strict authority check (not recommended)",
     )
+    parser.add_argument(
+        "--ledger",
+        type=Path,
+        default=None,
+        help="Optional local learning-ledger.jsonl for advisory failure-mode warnings",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON gate report")
     args = parser.parse_args(argv)
 
@@ -56,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
             packet_type=args.packet_type,
             schema_path=args.schema,
             strict_authority=not args.no_strict_authority,
+            ledger_path=args.ledger,
         )
     except (ValueError, FileNotFoundError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
@@ -69,6 +76,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"PASS: gate audit ({report['packet_type']} vs {report['schema']}, "
                 f"{len(report['checks_run'])} checks)"
             )
+            for warn in report.get("learning_warnings") or []:
+                print(
+                    f"  ADVISORY [{warn.get('observation_class')}/{warn.get('entry_id')}]: "
+                    f"{warn.get('summary')}"
+                )
         else:
             print(
                 f"FAIL: gate audit ({report['packet_type']} vs {report['schema']}, "

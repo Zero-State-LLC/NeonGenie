@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .clause_analyzer import scan_structural_conflicts
 from .constants import (
     _ALL_COUNT,
     _AMOUNT,
@@ -1619,15 +1620,27 @@ def _public_finding(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def scan_input_notes(notes: str | None) -> dict[str, Any]:
+def scan_input_notes(
+    notes: str | None,
+    *,
+    include_fixture_replay: bool = True,
+) -> dict[str, Any]:
     """Mandatory pass. Empty findings are valid. Skipping the pass is not.
 
     Confirmed numeric mismatches stay in `findings` (main packet). Flags whose
     operands do not recompute, or that have more than one reading, go to
     `unverified_notes`. Those are not facts.
+
+    Production operator commands (``do scan``, ``do compose``) pass
+    ``include_fixture_replay=False`` so only general deterministic scanners
+    and structural clause analyzers run (zero fixture needle lookups).
     """
     text = notes if isinstance(notes, str) else ""
-    raw: list[dict[str, Any]] = _reviewed_note_lines(text)
+    raw: list[dict[str, Any]] = (
+        _reviewed_note_lines(text)
+        if include_fixture_replay
+        else scan_structural_conflicts(text)
+    )
     for fn in (
         _scan_option_locks,
         _scan_option_overlap,

@@ -20,6 +20,7 @@ if str(_SCRIPT_DIR) not in sys.path:
 import paths as ng_paths  # noqa: E402
 import validate_packet as vp  # noqa: E402
 from ng.compose.validators import packaging_errors  # noqa: E402
+from ng.learning_memory import load_ledger, match_learning_warnings  # noqa: E402
 from ng.schema_validator import validate_schema  # noqa: E402
 from ng.secrets import scan_preflight  # noqa: E402
 
@@ -156,6 +157,8 @@ def evaluate_packet(
     packet_type: str | None = None,
     schema_path: Path | None = None,
     strict_authority: bool = True,
+    ledger_path: Path | None = None,
+    profiles: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run all deterministic gates on ``packet`` and return structured audit verdict."""
     resolved_schema, norm_type = resolve_schema_and_type(packet_type, schema_path)
@@ -170,6 +173,16 @@ def evaluate_packet(
         "packaging",
         "epistemic",
     ]
+    learning_warnings: list[dict[str, Any]] = []
+    if ledger_path is not None:
+        checks_run.append("learning_memory")
+        entries = load_ledger(ledger_path)
+        learning_warnings = match_learning_warnings(
+            packet,
+            entries,
+            packet_type=norm_type,
+            profiles=profiles,
+        )
 
     for err in validate_schema(packet, schema, schema_dir=resolved_schema.parent):
         findings.append({"gate": "SCHEMA", "code": "NG-SCHEMA", "message": err})
@@ -204,4 +217,6 @@ def evaluate_packet(
         "failed_gates": failed_gates,
         "finding_count": len(findings),
         "findings": findings,
+        "learning_warning_count": len(learning_warnings),
+        "learning_warnings": learning_warnings,
     }

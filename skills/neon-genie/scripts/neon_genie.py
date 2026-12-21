@@ -113,6 +113,10 @@ INTENTS: dict[str, dict[str, str]] = {
         "script": "run_all_tests.py",
         "description": "Run all discovered unit and audit test suites",
     },
+    "export-harness": {
+        "script": "export_harness.py",
+        "description": "Export portable Neon Genie bundle for Antigravity/Claude/Codex/Cursor/OpenClaw",
+    },
 }
 
 # Everyday first in help; aliases for older script-style names
@@ -130,7 +134,7 @@ EVERYDAY = (
     "capabilities",
 )
 VERIFY = ("test", "eval", "transcripts", "behavioral", "runtime", "dist", "release-check", "privacy")
-OUTCOMES = ("receipt", "envelope", "learn", "reconcile")
+OUTCOMES = ("receipt", "envelope", "learn", "reconcile", "export-harness")
 
 ALIASES = {
     "validate-skill": ("check", []),
