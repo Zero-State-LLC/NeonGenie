@@ -1,0 +1,118 @@
+{
+  "schema_version": "1.0.0",
+  "name": "opportunity",
+  "brief": "examples/opportunity.brief.yaml",
+  "default_profiles": [
+    "core",
+    "opportunity_mining"
+  ],
+  "packet_filename": "opportunity-packet.stub.json",
+  "packet_type": "opportunity",
+  "receipt": {
+    "status": "PROPOSED",
+    "promotion_state": "TESTABLE",
+    "not_computable": "buyer,capabilities_until_declared"
+  },
+  "packet": {
+    "blocked_transition": {
+      "from": "idea without buyer",
+      "to": "testable paid diagnostic booked"
+    },
+    "outcome_model": {
+      "success": "first cash or documented refusal",
+      "failure": "silence with invented pipeline"
+    },
+    "system_topology": {
+      "actors": [
+        "operator",
+        "buyer_unknown"
+      ],
+      "systems": [
+        "outreach",
+        "delivery"
+      ]
+    },
+    "opportunity_thesis": "Warm-network micro-audit may convert if skills/access exist; do not invent network or capital",
+    "validation_path": [
+      "declare skills/access/buyer",
+      "offer one bounded diagnostic",
+      "track invoice or no"
+    ],
+    "completion_proof": "first paid diagnostic invoice or signed SOW within 14 days",
+    "logic_label": "mixed",
+    "proof_path": [
+      "satisfy DataRequest for skills/access/buyer",
+      "send bounded offer to declared warm contacts only",
+      "record cash or refusal",
+      "ledger proof_obtained or proof_failed"
+    ],
+    "scorecard": {
+      "evidence_density": "low_until_request_satisfied",
+      "outcome_clarity": "high_if_proof_defined"
+    },
+    "promotion_state": "TESTABLE",
+    "authority": "advisory_only",
+    "grants_execution": false,
+    "affected_user": "NOT_COMPUTABLE_until_declared",
+    "economic_buyer": "NOT_COMPUTABLE_until_declared",
+    "transition_market": "idea without buyer → testable paid diagnostic booked",
+    "coordination_gap": "skills, access, and who pays are undeclared",
+    "service_first_wedge": "one bounded diagnostic offer after DataRequest",
+    "distribution": "declared warm contacts only — do not invent network",
+    "failure_modes": "silence, invented pipeline, or buyer/beneficiary conflation",
+    "jtbd": "book a first paid diagnostic or record an evidenced refusal"
+  },
+  "attach_offline": {
+    "schema_id": "neon-genie/opportunity-packet",
+    "handoff": {
+      "summary": "Declare skills, access, and who pays, then offer one diagnostic.",
+      "steps": [
+        "Satisfy the open DataRequest before naming a buyer.",
+        "Offer one diagnostic only to declared warm contacts."
+      ],
+      "first_commit": {
+        "touch": [
+          "operator inventory of skills, access, and who pays"
+        ],
+        "done_when": "DataRequest dr-skills-buyer is satisfied or explicitly waived",
+        "test_to_write": "Assert economic_buyer stays NOT_COMPUTABLE until that DataRequest is satisfied",
+        "owner_role": "operator"
+      }
+    },
+    "kill_criteria": [
+      {
+        "criterion_id": "kc-paid-yes",
+        "metric": "paid_diagnostic_count",
+        "threshold": 1,
+        "comparison": "lt",
+        "check_date": "2026-10-15",
+        "data_source": "operator ledger of invoices against declared warm contacts",
+        "claim_label": "SPECULATIVE",
+        "role": "guardrail",
+        "derivation": {
+          "formula": "identity",
+          "inputs": {
+            "value": 1
+          },
+          "depends_on": [
+            "value"
+          ]
+        }
+      }
+    ]
+  },
+  "data_requests": [
+    {
+      "request_id": "dr-skills-buyer",
+      "field": "declared_skills_access_and_buyer",
+      "why_decision_critical": "Cannot invent capabilities or economic buyer",
+      "sensitivity": "operator",
+      "suggested_source": "Operator inventory of skills, access, and who pays",
+      "blocks_promotion": true,
+      "status": "open"
+    }
+  ],
+  "extra": {
+    "outcome": "OPPORTUNITY_WITH_PROOF_AND_REQUEST"
+  }
+}

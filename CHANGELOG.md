@@ -5,6 +5,96 @@ All notable changes to Neon Genie are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses semantic versioning.
 
+## [4.1.0] — 2026-12-21
+
+Declarative recipes, generalized structural contradiction analysis (fixture-free
+in production CLI), read-only learning-ledger advisory feedback, and
+cross-harness portable skill exports. Artifact schema stays **1.3.0**.
+
+### Added
+
+- **Declarative recipe engine** (`templates/recipes/*.recipe.json` + 178-line
+  `scripts/recipe_run.py`, down from 1,065 lines): All 11 recipes now live as
+  Hub-allowlisted JSON manifests; fixed a latent missing `logic_label` schema
+  bug in `zero-option-executable`.
+- **Generalized structural clause analyzer** (`scripts/ng/compose/clause_analyzer.py`):
+  Detects policy-ban conflicts, multi-surface vs single-runtime scope clashes,
+  and routing-default contradictions without any fixture lookup table.
+  Production operator commands (`do scan`, `do compose`) default to
+  `include_fixture_replay=False`; legacy v3.29 fixture replay remains isolated
+  for bake-off regression compatibility.
+- **Live learning-ledger advisory feedback** (`scripts/ng/learning_memory.py`):
+  `do gate --ledger <path>` and `do compose --ledger <path>` surface matching
+  past failure modes (`buyer_failure`, `distribution_failure`,
+  `brittle_integration`, etc.) as non-blocking `PROPOSED` warnings
+  (`auto_apply_forbidden: true`).
+- **Cross-harness portable exporter** (`scripts/ng/harness_export.py`,
+  `scripts/export_harness.py`, `docs/HARNESS_PORTABILITY.md`):
+  `do export-harness --target antigravity|claude|codex|cursor|openclaw|generic`
+  builds and self-verifies a standalone zero-dependency skill bundle with thin
+  target adapters and no unit-test bloat.
+
+### Changed
+
+- VERSION **4.1.0**. Research user agent `neon-genie-research/4.1`.
+
+## [4.0.0] — 2026-12-21
+
+Architecture decoupling, security/privacy hardening, CI repair, and first-class
+operator intake workflows. Artifact schema stays **1.3.0** (older packets remain
+valid). Advisory-only authority (`authority: advisory_only`, `grants_execution: false`)
+and stdlib-only Python 3 invariant are unchanged.
+
+### Security & Privacy Fixed
+
+- **Unified secret detection & zero secret leakage** (`scripts/ng/secrets.py`):
+  Fixed `privacy_preflight.py` echoing up to 48 characters of raw matched secrets
+  into `span_hint` and CLI output. Unified the divergent regex lists across
+  `privacy_preflight.py` and `privacy_runtime.py` so GitHub PATs (`ghp_`,
+  `github_pat_`), Stripe/OpenAI keys (`sk-`, `sk_`, `pk_`), AWS keys (`AKIA`),
+  Bearer tokens, DB URIs, and Luhn/issuer-validated payment cards are blocked
+  consistently everywhere while stopping false positives on 13-digit Unix
+  millisecond timestamps.
+- **SSRF & redirect hardening** (`scripts/ng/net_guard.py`, `scripts/research_mode.py`,
+  `scripts/jev_client.py`): Blocked loopback, RFC1918 private, link-local/cloud
+  metadata (`169.254.169.254`), `.local`, and `.internal` hosts in URL fetches
+  and redirects. Added outgoing secret preflight, `NoRedirectHandler`, and a 2 MiB
+  response body cap to `jev_client.py`.
+
+### Added
+
+- **Modular `scripts/ng/` stdlib package** (ADR 0007): Decomposed the 3,093-line
+  `scripts/packet_compose.py` monolith into a strictly acyclic 6-module package
+  (`scripts/ng/compose/{constants,note_scanner,kill_math,page_budget,validators,assemble}.py`)
+  behind a 72-line backward-compatible facade, plus shared `io_utils`, `secrets`,
+  `net_guard`, `schema_validator`, and `gate_engine`.
+- **Upgraded stdlib JSON Schema validator** (`scripts/ng/schema_validator.py`):
+  Now enforces local `#/$defs/...` and sibling-file `$ref`s (actually validating
+  nested `privacy-context.schema.json` in envelopes/receipts), `minimum`/`maximum`,
+  `maxLength`/`maxItems`, `uniqueItems`, and `additionalProperties`.
+- **First-class operator workflows**:
+  - `do scan --notes <file.md>` — contradiction, arithmetic, and secret preflight scan.
+  - `do compose --notes <file.md> --out <dir>` — offline, non-inventing schema 1.3.0
+    workspace composer with `.research.md` sidecar, gate report, receipt, and envelope.
+  - `do gate --packet <path>` — unified fail-closed Gate Engine audit combining
+    schema, authority, privacy, commercial, packaging, and epistemic gates.
+  - `do test` — unified test runner discovering and executing every `scripts/test_*.py`
+    suite and `tests_audit/` suite.
+
+### Changed & Cleaned
+
+- Replaced inert `.github/workflows/ci.yml` placeholder with `do test` + `release_check.py`,
+  wired `do test` into `hermes-evals.yml`, and removed stray Noema workflow
+  `deploy-worker-pin-pr.yml`, obsolete `codeql.yml`, case-colliding
+  `pull_request_template.md`, duplicate `.md` issue templates, and 9 stale
+  v3.5–v3.14 release checklists.
+- Excluded `scripts/test_*.py` and stale `CHANGELOG.md` from the Hub package under
+  `skills/neon-genie/` and added `scripts/ng/**/*.py` + `references/source-and-upgrades.md`
+  to `distribution.yaml`.
+- Updated stale `scrimshawlife-ctrl/NeonGenie` org links across docs and
+  `capabilities.py` to `Zero-State-LLC/NeonGenie`, and removed duplicate prose in `SKILL.md`.
+- VERSION **4.0.0**. Research user agent `neon-genie-research/4.0`.
+
 ## [3.36.0] — 2026-10-01
 
 This is the final bake-off version. Round 8 scored the v3.29 page plus the

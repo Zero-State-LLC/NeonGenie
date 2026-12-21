@@ -1,0 +1,87 @@
+{
+  "schema_version": "1.0.0",
+  "name": "product-audit",
+  "brief": "examples/product-audit.brief.yaml",
+  "default_profiles": [
+    "core"
+  ],
+  "packet_filename": "product-packet.stub.json",
+  "packet_type": "product",
+  "receipt": {
+    "status": "PROPOSED",
+    "promotion_state": "SPEC_COMPLETE",
+    "not_computable": null
+  },
+  "packet": {
+    "target_user": "operator building a governed multi-skill product",
+    "job_to_be_done": "clarify product boundary and handoff without inventing feasibility",
+    "product_boundary": {
+      "in": [
+        "product intent",
+        "scorecard",
+        "wayfinder handoff stub"
+      ],
+      "out": [
+        "implementation status",
+        "spend",
+        "publish"
+      ]
+    },
+    "system_inventory": [
+      "profiles",
+      "schemas",
+      "packaging CLI"
+    ],
+    "core_loops": [
+      "OPEN→SEAL advisory loop"
+    ],
+    "conflict_scan": {
+      "status": "PROPOSED",
+      "conflicts": []
+    },
+    "experience_architecture": "operator CLI + Hermes skill prose",
+    "validation_path": [
+      "do check",
+      "do eval",
+      "human review"
+    ],
+    "completion_proof": "Operator accepts product packet + handoff stub in review without intent rewrite",
+    "logic_label": "causal",
+    "proof_path": [
+      "human reviews product-packet.stub.json",
+      "confirm open DataRequests listed",
+      "optional: satisfy access request then re-score integration",
+      "append learning ledger on real outcome"
+    ],
+    "promotion_state": "SPEC_COMPLETE",
+    "authority": "advisory_only",
+    "post_seal_checklist": "references/post-seal-verification.md"
+  },
+  "handoff_stub": {
+    "filename": "wayfinder-handoff.stub.json",
+    "payload": {
+      "packet": "WayfinderExecutionPacket",
+      "status": "PROPOSED",
+      "product_intent_changes_require_neon_genie_review": true,
+      "objective": "Audit product coherence and produce Wayfinder-ready handoff",
+      "non_goals": [
+        "Do not rewrite product intent in execution planning",
+        "Do not grant execution or spending authority"
+      ],
+      "authority": "advisory_only",
+      "grants_execution": false,
+      "note": "Stub handoff from packaging recipe. Full product packet is prose-runtime."
+    }
+  },
+  "data_requests": [
+    {
+      "request_id": "dr-product-access",
+      "field": "critical_integration_access",
+      "why_decision_critical": "Integration feasibility cannot be OBSERVED without declared access",
+      "sensitivity": "private",
+      "suggested_source": "Operator environment credentials or access inventory",
+      "blocks_promotion": true,
+      "status": "open"
+    }
+  ]
+}

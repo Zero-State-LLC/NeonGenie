@@ -33,4 +33,4 @@
 | `docs/superpowers/specs/2026-08-06-neon-genie-skill-audit-design.md` | Skill 360 audit + founder cold-start design (full clone) |
 | `docs/superpowers/plans/2026-08-06-neon-genie-founder-cold-start.md` | Founder cold-start implementation plan (3.25.0; full clone) |
 
-Assets: `docs/assets/` on a full clone · Live site: https://scrimshawlife-ctrl.github.io/NeonGenie/
+Assets: `docs/assets/` on a full clone · Live site: https://zero-state-llc.github.io/NeonGenie/

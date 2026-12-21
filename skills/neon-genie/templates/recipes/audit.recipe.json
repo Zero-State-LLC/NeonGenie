@@ -1,0 +1,86 @@
+{
+  "schema_version": "1.0.0",
+  "name": "audit",
+  "brief": "examples/audit.brief.yaml",
+  "default_profiles": [
+    "core",
+    "audit_delivery"
+  ],
+  "packet_filename": "audit-delivery.stub.json",
+  "packet_type": "audit",
+  "receipt": {
+    "status": "PROPOSED",
+    "promotion_state": "TESTABLE",
+    "not_computable": "quantified_cost_of_inaction"
+  },
+  "packet": {
+    "current_state": {
+      "summary": "Fragmented tools; limited operator notes in this exemplar",
+      "label": "OBSERVED_from_request_only"
+    },
+    "observed_gaps": [
+      "unclear cost of inaction",
+      "no quantified remediation ROI",
+      "authority boundaries for implementation not declared"
+    ],
+    "cost_of_inaction": {
+      "qualitative": "Delay preserves coordination tax and decision fog",
+      "quantified_usd": "NOT_COMPUTABLE",
+      "label": "qualitative only under offline / missing metrics"
+    },
+    "target_state": {
+      "summary": "Legible diagnostic package for human go/no-go"
+    },
+    "intervention_sequence": [
+      "map current state from operator files",
+      "list gaps with claim labels",
+      "define validation gates",
+      "optional implementation offer (non-coercive)"
+    ],
+    "validation_gates": [
+      "no fabricated dollar COI",
+      "offline prior not marked OBSERVED",
+      "diagnosis does not authorize contact or spend"
+    ],
+    "evidence_manifest": {
+      "operator_supplied": [],
+      "live_research": "skipped_offline"
+    },
+    "authority_boundaries": {
+      "authority": "advisory_only",
+      "grants_execution": false,
+      "may_contact_client": false
+    },
+    "implementation_offer": {
+      "status": "optional_scaffold",
+      "note": "Offer map only; operator decides"
+    },
+    "completion_proof": "Stakeholder accepts diagnostic package as decision input without unauthorized outreach",
+    "proof_path": [
+      "human reviews audit packet",
+      "optionally supply COI metrics DataRequest",
+      "re-run online for external comps if needed",
+      "ledger outcome after client decision"
+    ],
+    "not_computable_fields": [
+      "quantified_cost_of_inaction"
+    ],
+    "authority": "advisory_only",
+    "grants_execution": false
+  },
+  "data_requests": [
+    {
+      "request_id": "dr-coi-metrics",
+      "field": "measured_cost_of_inaction_inputs",
+      "why_decision_critical": "Quantitative COI needs operator metrics; inventing $ is Gate J",
+      "sensitivity": "operator",
+      "suggested_source": "Operator incident logs, time-loss estimates, revenue impact notes",
+      "blocks_promotion": false,
+      "status": "open"
+    }
+  ],
+  "extra": {
+    "outcome": "OFFLINE_DIAGNOSTIC_SCAFFOLD",
+    "research": "offline"
+  }
+}

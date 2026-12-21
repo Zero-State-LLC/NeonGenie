@@ -1,0 +1,61 @@
+{
+  "schema_version": "1.0.0",
+  "name": "fragmentation",
+  "brief": "examples/fragmentation.brief.yaml",
+  "default_profiles": [
+    "core",
+    "fragmentation"
+  ],
+  "packet_filename": "fragmentation-packet.json",
+  "packet_type": "fragmentation",
+  "receipt": {
+    "status": "PROPOSED",
+    "promotion_state": "MAPPED",
+    "not_computable": "critical_integration_access"
+  },
+  "packet": {
+    "target_outcome": "Reduce multi-portal status reconciliation tax",
+    "scale": "team-to-org",
+    "fragmentation_types": [
+      "workflow",
+      "identity",
+      "payment",
+      "data"
+    ],
+    "systems_involved": [
+      "portal_a",
+      "portal_b",
+      "spreadsheet_status"
+    ],
+    "friction_events": [
+      {
+        "site": "multi-portal status lookup",
+        "frequency": "daily",
+        "severity": "high",
+        "who_pays_tax": "operator / end user",
+        "authority_to_fix": "unknown"
+      }
+    ],
+    "coordination_gap": "Systems work alone but force repeated handoffs",
+    "proposed_defragmentation_layer": {
+      "archetype": "status unifier",
+      "integration_burden": "medium",
+      "capturable_value": "time saved on status reconciliation",
+      "reject_if": "integration burden exceeds capturable value"
+    },
+    "scorecard": {
+      "integration_feasibility": "NOT_COMPUTABLE_without_access"
+    },
+    "completion_proof": "Measured friction reduction after access inventory OR explicit reject (burden > value)",
+    "proof_path": [
+      "satisfy access DataRequest",
+      "measure handoff time tax",
+      "compare integration burden vs capturable value",
+      "promote only if net positive"
+    ],
+    "status": "PROPOSED",
+    "promotion_state": "MAPPED",
+    "authority": "advisory_only",
+    "grants_execution": false
+  }
+}

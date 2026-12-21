@@ -2,7 +2,7 @@
 
 **Advice only.** Helps turn ideas into roadmaps and approaches without inventing buyers, capital, or proof.
 
-**Site:** https://scrimshawlife-ctrl.github.io/NeonGenie/  
+**Site:** https://zero-state-llc.github.io/NeonGenie/  
 **Full README:** [README.md](./README.md) · **Privacy:** [PRIVACY.md](./PRIVACY.md) · **Version:** [VERSION](./VERSION)
 
 ---

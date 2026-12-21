@@ -1,0 +1,69 @@
+{
+  "schema_version": "1.0.0",
+  "name": "agentic",
+  "brief": "examples/agentic.brief.yaml",
+  "default_profiles": [
+    "core",
+    "agentic_services"
+  ],
+  "packet_filename": "agentic-service-graph.stub.json",
+  "packet_type": "agentic",
+  "receipt": {
+    "status": "PROPOSED",
+    "promotion_state": "CONCEPTUAL",
+    "not_computable": null
+  },
+  "packet": {
+    "requested_outcome": "Delegated diagnostic workflow without ornamental machine payments",
+    "actions": [
+      {
+        "id": "intake",
+        "actor": "agent",
+        "autonomy": "AUTO_ALLOWED",
+        "description": "Collect operator-supplied brief fields"
+      },
+      {
+        "id": "clarify",
+        "actor": "agent",
+        "autonomy": "USER_CONFIRMATION_REQUIRED",
+        "description": "Clarify scope for subjective consulting work"
+      },
+      {
+        "id": "draft",
+        "actor": "agent",
+        "autonomy": "USER_CONFIRMATION_REQUIRED",
+        "description": "Draft deliverable for human review"
+      },
+      {
+        "id": "deliver",
+        "actor": "human",
+        "autonomy": "QUALIFIED_HUMAN_REQUIRED",
+        "description": "Client-facing delivery / relationship management"
+      }
+    ],
+    "authority_gates": {
+      "default": "USER_CONFIRMATION_REQUIRED",
+      "spend": "PROHIBITED",
+      "machine_settlement": "PROHIBITED_in_this_scaffold"
+    },
+    "exception_paths": [
+      "escalate ambiguous scope to human",
+      "reject x402 when persistent relationship billing is superior"
+    ],
+    "completion_proof": "Payment model decision recorded; no auto-spend paths enabled",
+    "proof_path": [
+      "confirm service is relationship-heavy",
+      "set x402_fit REJECT or redesign for machine-payable units",
+      "human confirms action graph authority gates"
+    ],
+    "x402_fit": "REJECT",
+    "x402_reason": "persistent subjective consulting favors account/subscription billing (Gate F)",
+    "authority": "advisory_only",
+    "grants_execution": false,
+    "promotion_state": "CONCEPTUAL"
+  },
+  "extra": {
+    "x402_fit": "REJECT",
+    "gate": "F"
+  }
+}

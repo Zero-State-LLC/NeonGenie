@@ -1,0 +1,103 @@
+{
+  "schema_version": "1.0.0",
+  "name": "evidence",
+  "brief": "examples/evidence.brief.yaml",
+  "default_profiles": [
+    "core",
+    "evidence_intelligence"
+  ],
+  "packet_filename": "evidence-intelligence.stub.json",
+  "packet_type": "evidence",
+  "receipt": {
+    "status": "PROPOSED",
+    "promotion_state": "TESTABLE",
+    "not_computable": "crm_pipeline_conversion,uncited_market_size"
+  },
+  "packet": {
+    "decision_questions": [
+      "Who are public competitors and what do they publish on pricing?",
+      "What private conversion rates apply to our pipeline?"
+    ],
+    "query_plan": [
+      {
+        "question": "public competitor positioning",
+        "source_class": "open_web",
+        "status": "planned_or_tool_dependent"
+      },
+      {
+        "question": "CRM conversion",
+        "source_class": "operator_private",
+        "status": "data_request"
+      }
+    ],
+    "evidence_items": [],
+    "evidence_ledger": {
+      "claims": [
+        {
+          "claim_id": "c-evidence-stub-1",
+          "text": "Public comps require host fetch + cite for OBSERVED",
+          "label": "SPECULATIVE",
+          "active": true
+        }
+      ],
+      "relations": [
+        {
+          "relation_id": "r-evidence-stub-1",
+          "from_id": "c-evidence-stub-1",
+          "to_id": "evidence-pending",
+          "relation": "Depend-on",
+          "resolved": true
+        }
+      ]
+    },
+    "claim_ledger": [
+      {
+        "claim": "Public comps require host fetch + cite for OBSERVED",
+        "label": "SPECULATIVE_until_cited"
+      },
+      {
+        "claim": "Private conversion rate",
+        "label": "NOT_COMPUTABLE",
+        "data_request": "dr-crm-conversion"
+      }
+    ],
+    "tooling_gaps": [],
+    "attribution_boundaries": {
+      "person": [],
+      "company": [],
+      "foundation": [],
+      "model_prior": "SPECULATIVE_only"
+    },
+    "research_log": [
+      {
+        "query": "public competitor pricing for declared category",
+        "outcome": "tool_dependent_packaging_scaffold"
+      }
+    ],
+    "not_computable_fields": [
+      "crm_pipeline_conversion",
+      "uncited_market_size"
+    ],
+    "competitive_scan": {
+      "status": "scaffold",
+      "items": []
+    },
+    "completion_proof": "Cited public evidence items + satisfied CRM DataRequest or waiver",
+    "authority": "advisory_only",
+    "grants_execution": false
+  },
+  "data_requests": [
+    {
+      "request_id": "dr-crm-conversion",
+      "field": "crm_pipeline_conversion",
+      "why_decision_critical": "Private conversion rates required for non-speculative commercial scenarios",
+      "sensitivity": "private",
+      "suggested_source": "Operator CRM export (no private scraping)",
+      "blocks_promotion": true,
+      "status": "open"
+    }
+  ],
+  "extra": {
+    "outcome": "EVIDENCE_SCAFFOLD_WITH_REQUEST"
+  }
+}

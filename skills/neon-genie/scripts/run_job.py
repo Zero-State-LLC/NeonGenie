@@ -55,8 +55,7 @@ PROFILE_RECIPE_HINTS: list[tuple[str, str]] = [
 ]
 
 
-def utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+from ng.io_utils import utc_now  # noqa: E402
 
 
 def fail(code: str, msg: str, exit_code: int = 1) -> int:

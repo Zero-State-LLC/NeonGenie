@@ -1,0 +1,67 @@
+{
+  "schema_version": "1.0.0",
+  "name": "capital-sprint",
+  "brief": "examples/capital-sprint.brief.yaml",
+  "default_profiles": [
+    "core",
+    "privacy",
+    "capital_sprint"
+  ],
+  "packet_filename": "capital-sprint-packet.stub.json",
+  "packet_type": null,
+  "receipt": {
+    "status": "PROPOSED",
+    "promotion_state": "TESTABLE",
+    "not_computable": "org_identity,deadline,floor_until_declared"
+  },
+  "packet": {
+    "sprint_window": {
+      "days": [
+        7,
+        14,
+        30
+      ],
+      "deadline": "NOT_COMPUTABLE_until_operator"
+    },
+    "impact_object": {
+      "goal": "NOT_COMPUTABLE_until_operator",
+      "unit_cost": "NOT_COMPUTABLE_until_operator",
+      "note": "Stub packaging packet; full CapitalSprintPacket is prose-runtime"
+    },
+    "warm_network_classes": [
+      "member",
+      "alumni",
+      "corporate",
+      "creator",
+      "cold"
+    ],
+    "completion_proof": "externally checkable gift total vs floor by deadline OR documented shortfall",
+    "proof_path": [
+      "satisfy DataRequest for org identity and deadline",
+      "publish advisory campaign card (operator executes)",
+      "record gifts against floor",
+      "ledger proof_obtained or proof_failed"
+    ],
+    "promotion_state": "TESTABLE",
+    "authority": "advisory_only",
+    "grants_execution": false,
+    "constraints": [
+      "no private org names in shared corpus",
+      "dues are not donations"
+    ]
+  },
+  "data_requests": [
+    {
+      "request_id": "dr-org-identity-deadline",
+      "field": "org_legal_identity_and_hard_deadline",
+      "why_decision_critical": "Capital sprint fails closed without legal org identity and deadline",
+      "sensitivity": "operator",
+      "suggested_source": "Operator org records (EIN, tax status) and board-approved deadline",
+      "blocks_promotion": true,
+      "status": "open"
+    }
+  ],
+  "extra": {
+    "outcome": "CAPITAL_SPRINT_STUB_WITH_REQUEST"
+  }
+}

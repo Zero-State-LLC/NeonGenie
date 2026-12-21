@@ -23,18 +23,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import paths as ng_paths  # noqa: E402
 import privacy_runtime  # noqa: E402
-
-
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def sha256_file(path: Path) -> str:
-    return sha256_bytes(path.read_bytes())
-
-
-def sha256_text(text: str) -> str:
-    return sha256_bytes(text.encode("utf-8"))
+from ng.io_utils import sha256_bytes, sha256_file, sha256_text  # noqa: E402
 
 
 DATA_REQUEST_REQUIRED = (

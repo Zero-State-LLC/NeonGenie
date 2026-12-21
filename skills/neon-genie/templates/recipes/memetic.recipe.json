@@ -1,0 +1,71 @@
+{
+  "schema_version": "1.0.0",
+  "name": "memetic",
+  "brief": "examples/memetic.brief.yaml",
+  "default_profiles": [
+    "core",
+    "memetic"
+  ],
+  "packet_filename": "memetic-pressure.stub.json",
+  "packet_type": "memetic",
+  "receipt": {
+    "status": "PROPOSED",
+    "promotion_state": "CONCEPTUAL",
+    "not_computable": null
+  },
+  "packet": {
+    "candidates": [
+      {
+        "name": "Quantum Leverage OS",
+        "type": "name",
+        "status": "pressure_test_only"
+      },
+      {
+        "name": "Bounded Proof Loop",
+        "type": "name",
+        "status": "safer_claim_surface"
+      }
+    ],
+    "pressure_scores": {
+      "Quantum Leverage OS": {
+        "stickiness": 0.9,
+        "claim_defensibility": 0.2,
+        "hype_drift_risk": 0.85
+      },
+      "Bounded Proof Loop": {
+        "stickiness": 0.55,
+        "claim_defensibility": 0.7,
+        "hype_drift_risk": 0.3
+      }
+    },
+    "claim_defensibility": {
+      "note": "High stickiness cannot invent feasibility",
+      "evidence_gate": "FAIL"
+    },
+    "hype_drift_risks": [
+      "Name implies capability not evidenced",
+      "Public language may overclaim BUILD_READY"
+    ],
+    "promotion_gate_status": {
+      "memetic_may_raise_promotion": false,
+      "promotion_state_max": "CONCEPTUAL",
+      "gate": "D"
+    },
+    "level99_route": {
+      "status": "optional",
+      "note": "Public-language execution remains downstream; Neon drafts only"
+    },
+    "hooks": [
+      "proof-first",
+      "evidence-bound"
+    ],
+    "rejected_candidates": [],
+    "completion_proof": "Evidence/feasibility gates pass independently of name scores",
+    "authority": "advisory_only",
+    "grants_execution": false
+  },
+  "extra": {
+    "gate": "D",
+    "memetic_may_raise_promotion": false
+  }
+}

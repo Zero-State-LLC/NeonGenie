@@ -14,7 +14,7 @@ See also: [README — How to use](../README.md#how-to-use) · [PREMIERE.md](./PR
 ## Minute 0–2: Install
 
 ```bash
-git clone https://github.com/scrimshawlife-ctrl/NeonGenie.git
+git clone https://github.com/Zero-State-LLC/NeonGenie.git
 cd NeonGenie
 ./install.sh
 # → ~/.hermes/skills/neon-genie
