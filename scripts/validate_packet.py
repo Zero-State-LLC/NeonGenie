@@ -31,6 +31,8 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import packet_compose  # noqa: E402
 import paths as ng_paths  # noqa: E402
+from ng.io_utils import semver_ge as _schema_version_ge  # noqa: E402
+from ng.schema_validator import type_matches, type_name, validate_schema  # noqa: E402
 
 PACKET_TYPE_TO_SCHEMA = {
     "opportunity": "opportunity-packet.schema.json",
@@ -64,96 +66,6 @@ def load_json(path: Path) -> Any:
         raise SystemExit(f"FAIL: cannot read JSON {path}: {exc}") from exc
 
 
-def type_name(value: Any) -> str:
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "boolean"
-    if isinstance(value, int) and not isinstance(value, bool):
-        return "integer"
-    if isinstance(value, float):
-        return "number"
-    if isinstance(value, str):
-        return "string"
-    if isinstance(value, list):
-        return "array"
-    if isinstance(value, dict):
-        return "object"
-    return type(value).__name__
-
-
-def type_matches(value: Any, expected: str) -> bool:
-    actual = type_name(value)
-    if expected == "number":
-        return actual in {"number", "integer"}
-    if expected == "integer":
-        return actual == "integer"
-    return actual == expected
-
-
-def validate_schema(instance: Any, schema: dict[str, Any], path: str = "$") -> list[str]:
-    errors: list[str] = []
-    if not isinstance(schema, dict):
-        return [f"{path}: schema must be object"]
-
-    expected_type = schema.get("type")
-    if isinstance(expected_type, str):
-        if not type_matches(instance, expected_type):
-            errors.append(
-                f"{path}: expected type {expected_type}, got {type_name(instance)}"
-            )
-            return errors
-    elif isinstance(expected_type, list):
-        if not any(type_matches(instance, t) for t in expected_type if isinstance(t, str)):
-            errors.append(
-                f"{path}: expected one of {expected_type}, got {type_name(instance)}"
-            )
-            return errors
-
-    if "enum" in schema and instance not in schema["enum"]:
-        errors.append(f"{path}: value {instance!r} not in enum {schema['enum']}")
-
-    if "const" in schema and instance != schema["const"]:
-        errors.append(f"{path}: expected const {schema['const']!r}, got {instance!r}")
-
-    if isinstance(instance, str) and "pattern" in schema:
-        if not re.search(str(schema["pattern"]), instance):
-            errors.append(f"{path}: string does not match pattern {schema['pattern']}")
-
-    if isinstance(instance, str) and "minLength" in schema:
-        if len(instance) < int(schema["minLength"]):
-            errors.append(f"{path}: string shorter than minLength {schema['minLength']}")
-
-    if isinstance(instance, list) and "minItems" in schema:
-        if len(instance) < int(schema["minItems"]):
-            errors.append(f"{path}: array shorter than minItems {schema['minItems']}")
-
-    if isinstance(instance, dict) and schema.get("type", "object") in ("object", None, ["object"]):
-        required = schema.get("required") or []
-        for key in required:
-            if key not in instance:
-                errors.append(f"{path}: missing required property: {key}")
-        props = schema.get("properties") or {}
-        for key, subschema in props.items():
-            if key in instance and isinstance(subschema, dict) and subschema:
-                # Only recurse when subschema has real constraints
-                if any(
-                    k in subschema
-                    for k in ("type", "required", "properties", "items", "enum", "const", "pattern")
-                ):
-                    errors.extend(
-                        validate_schema(instance[key], subschema, f"{path}.{key}")
-                    )
-
-    if isinstance(instance, list) and isinstance(schema.get("items"), dict):
-        item_schema = schema["items"]
-        if item_schema:
-            for i, item in enumerate(instance):
-                errors.extend(validate_schema(item, item_schema, f"{path}[{i}]"))
-
-    return errors
-
-
 def authority_checks(instance: Any) -> list[str]:
     """Extra advisory guards when --strict-authority is set."""
     errors: list[str] = []
@@ -169,27 +81,6 @@ def authority_checks(instance: Any) -> list[str]:
             if auth.get(k) is True:
                 errors.append(f"authority.{k} must not be true in advisory packets")
     return errors
-
-
-def _schema_version_ge(version: Any, minimum: str) -> bool:
-    """True if version is a semver string >= minimum (major.minor.patch)."""
-    if not isinstance(version, str):
-        return False
-
-    def parts(v: str) -> tuple[int, int, int] | None:
-        bits = v.split(".")
-        if len(bits) != 3:
-            return None
-        try:
-            return int(bits[0]), int(bits[1]), int(bits[2])
-        except ValueError:
-            return None
-
-    left = parts(version)
-    right = parts(minimum)
-    if left is None or right is None:
-        return version == minimum
-    return left >= right
 
 
 # Required privacy provenance on SEALED receipts (privacy-runtime / #17 shape)
@@ -395,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
         print("FAIL: schema root must be an object", file=sys.stderr)
         return 1
 
-    errors = validate_schema(packet, schema)
+    errors = validate_schema(packet, schema, schema_dir=schema_path.parent)
     if args.strict_authority:
         errors.extend(authority_checks(packet))
 

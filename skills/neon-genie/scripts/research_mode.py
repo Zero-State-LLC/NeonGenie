@@ -26,11 +26,16 @@ from zoneinfo import ZoneInfo
 
 import firecrawl_client
 import privacy_preflight
+from ng.net_guard import (
+    SafePublicRedirectHandler,
+    read_limited as _ng_read_limited,
+    validate_public_url,
+)
 
 # Normal HTML pricing and docs pages exceeded 64 KiB in the round-3 probe
 # (10 of 14). 2 MiB is still a hard cap: a larger body is rejected whole.
 MAX_BODY_BYTES = 2 * 1024 * 1024
-RESEARCH_UA = "neon-genie-research/3.36"
+RESEARCH_UA = "neon-genie-research/4.0"
 MIN_SEARCH_WORDS = 20
 DEFAULT_MAX_CALLS_PER_IDEA = 5
 DEFAULT_DOLLAR_CAP_PER_IDEA = 0.20
@@ -246,15 +251,23 @@ def _today(moment: datetime | None = None) -> str:
     return moment.astimezone(_LA).date().isoformat()
 
 
+def _default_public_open(req: urllib.request.Request, timeout: float = 10) -> Any:
+    opener = urllib.request.build_opener(SafePublicRedirectHandler)
+    return opener.open(req, timeout=timeout)
+
+
 def fetch_url(url: str, opener: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Fetch one URL with urllib. Incomplete or failed fetches are not OBSERVED.
 
-    ``opener`` is injectable so tests do not touch the network. A body over
-    ``MAX_BODY_BYTES`` is rejected whole — the partial bytes are not kept.
+    ``opener`` is injectable so tests do not touch the network. Private,
+    loopback, and link-local hosts are blocked before any request is sent.
+    A body over ``MAX_BODY_BYTES`` is rejected whole — the partial bytes are
+    not kept.
     """
-    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-        return {"url": url, "complete": False, "reason": "unsupported_scheme"}
-    open_fn = opener or urllib.request.urlopen
+    ok, reason = validate_public_url(url, resolve_dns=(opener is None))
+    if not ok:
+        return {"url": url, "complete": False, "reason": reason}
+    open_fn = opener or _default_public_open
     try:
         req = urllib.request.Request(
             url,
@@ -262,7 +275,7 @@ def fetch_url(url: str, opener: Callable[..., Any] | None = None) -> dict[str, A
             headers={"User-Agent": RESEARCH_UA},
         )
         with open_fn(req, timeout=10) as resp:
-            raw = resp.read(MAX_BODY_BYTES + 1)
+            raw = _ng_read_limited(resp, MAX_BODY_BYTES)
             final = resp.geturl() if hasattr(resp, "geturl") else url
     except Exception as exc:  # noqa: BLE001 — fail closed, keep no body
         return {
@@ -272,8 +285,9 @@ def fetch_url(url: str, opener: Callable[..., Any] | None = None) -> dict[str, A
             "error_type": type(exc).__name__,
         }
     final_url = str(final)
-    if not final_url.startswith(("http://", "https://")):
-        return {"url": url, "complete": False, "reason": "unsupported_scheme"}
+    ok_final, reason_final = validate_public_url(final_url, resolve_dns=False)
+    if not ok_final:
+        return {"url": url, "complete": False, "reason": reason_final}
     if len(raw) > MAX_BODY_BYTES:
         return {
             "url": final_url,
@@ -400,7 +414,7 @@ def _read_limited(resp: Any) -> tuple[int, bytes]:
     status = getattr(resp, "status", None)
     if status is None:
         status = getattr(resp, "code", 200)
-    raw = resp.read(MAX_BODY_BYTES + 1)
+    raw = _ng_read_limited(resp, MAX_BODY_BYTES)
     return int(status or 200), raw
 
 
@@ -445,8 +459,11 @@ class RobotsHttpAdapter:
         return found
 
     def _allowed(self, url: str) -> tuple[bool, str]:
+        ok, reason = validate_public_url(url, resolve_dns=(self.opener is None))
+        if not ok:
+            return False, reason
         robots_url = _origin(url) + "/robots.txt"
-        open_fn = self.opener or urllib.request.urlopen
+        open_fn = self.opener or _default_public_open
         try:
             req = urllib.request.Request(
                 robots_url,

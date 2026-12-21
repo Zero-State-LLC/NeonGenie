@@ -97,17 +97,9 @@ Public entry points:
 | **3.34.0** | Main-page rollback toward v3.29.0: reviewed contradictions return (option lock, monthly versus yearly band, required-and-excluded action) beside named money recomputes. Paid and automatic research moves to an unreviewed appendix and is not OBSERVED. Firecrawl and Jev reconcile stay off unless `NEON_GENIE_RESEARCH_PAID=1`. Schema stays **1.3.0**. |
 | **3.35.0** | Reviewed contradictions stay by provenance, not a phrase list. Paid and automatic research is a sidecar file next to the packet, not part of the packet. The page-budget step dedupes. Schema stays **1.3.0**. |
 | **3.36.0** | Final bake-off version. The main page is the v3.29 contradiction lines, verbatim, plus the named money recomputes. A later line about the same field or quantity is dropped. Round 8 scored 15.95, correctness 1.06, level with v3.29. Schema stays **1.3.0**. |
+| **4.0.0** | Architecture decoupling (`scripts/ng/` stdlib package; 3,093-line `packet_compose.py` split into 6 acyclic modules), unified non-leaking secret preflight, SSRF/redirect/body-cap guards, `$ref`/bounds JSON Schema validator, unified fail-closed Gate Engine (`do gate`), first-class operator workflows (`do scan`, `do compose`, `do test`), and CI/Hub-package hygiene (ADR 0007). Schema stays **1.3.0**. |
 
-Also on main around this line: **capital_sprint** profile/protocol and **external-signals** corpus (labeled references).
-
-**Schema thicken (this PR, unreleased):** opportunity-packet and
-commercial-simulation move from empty `{}` shapes to Hermes-native typed
-properties (artifact schema **1.1.0**). Optional mining fields stay
-optional. CAC/LTV cannot be `OBSERVED` without `evidence_refs`. Andrey
-`engine_tag` (`labor`|`capital`|`arbitrage`|`insurance`) plus
-`arbitrage_expires` remain a **PRISM adaptation sidecar** — not part of
-the Hermes hub packet, so MIT package consumers are not forced onto PRISM
-engine taxonomy.
+Also on main around this line: **capital_sprint** profile/protocol and **external-signals** corpus (labeled references). Opportunity/commercial schemas remain Hermes-native typed properties (1.3.0; 1.1.0+ packets stay valid) with CAC/LTV provenance checks and optional PRISM sidecar separation.
 
 ## Production maturity (3.18–3.23) — complete
 

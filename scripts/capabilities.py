@@ -19,6 +19,7 @@ SKILL_ROOT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import lineage  # noqa: E402
+import neon_genie as ng_cli  # noqa: E402
 import paths as ng_paths  # noqa: E402
 from recipe_run import RECIPES  # noqa: E402
 
@@ -51,27 +52,7 @@ PACKET_TYPES = [
     "privacy",
 ]
 
-CLI_JOBS = [
-    "doctor",
-    "privacy",
-    "check",
-    "wizard",
-    "run",
-    "recipe",
-    "route",
-    "validate",
-    "receipt",
-    "envelope",
-    "capabilities",
-    "eval",
-    "transcripts",
-    "behavioral",
-    "runtime",
-    "dist",
-    "learn",
-    "reconcile",
-    "release-check",
-]
+CLI_JOBS = list(ng_cli.INTENTS.keys())
 
 
 def build_capabilities() -> dict[str, Any]:
@@ -119,6 +100,10 @@ def build_capabilities() -> dict[str, Any]:
             "behavioral_suite": True,
             "learning_ledger": True,
             "learning_auto_apply": False,
+            "unified_gate_engine": True,
+            "operator_note_scan": True,
+            "operator_packet_compose": True,
+            "ssrf_guard": True,
             "release_automation": True,
         },
         "gates_registry": "references/gates.yaml",
@@ -134,7 +119,7 @@ def build_capabilities() -> dict[str, Any]:
             "governance": "docs/GOVERNANCE.md",
         },
         "install": {
-            "hub": "hermes skills install scrimshawlife-ctrl/NeonGenie/skills/neon-genie",
+            "hub": "hermes skills install Zero-State-LLC/NeonGenie/skills/neon-genie",
             "local": "./install.sh",
         },
     }

@@ -240,7 +240,7 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) and [GOVERNANCE.md](./GOVERNANCE.md).
 ## Landing site
 
 GitHub Pages (from `docs/` on `main`):  
-https://scrimshawlife-ctrl.github.io/NeonGenie/
+https://zero-state-llc.github.io/NeonGenie/
 
 ---
 

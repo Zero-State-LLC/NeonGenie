@@ -3,30 +3,34 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
+import sys
 import uuid
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
 
-def utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+from ng.io_utils import (  # noqa: E402
+    sha256_bytes as _raw_sha256_bytes,
+    sha256_file as _raw_sha256_file,
+    sha256_json as _raw_sha256_json,
+    utc_now,
+)
 
 
 def sha256_bytes(data: bytes) -> str:
-    return "sha256:" + hashlib.sha256(data).hexdigest()
+    return "sha256:" + _raw_sha256_bytes(data)
 
 
 def sha256_file(path: Path) -> str:
-    return sha256_bytes(path.read_bytes())
+    return "sha256:" + _raw_sha256_file(path)
 
 
 def sha256_json(data: Any) -> str:
-    raw = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return sha256_bytes(raw.encode("utf-8"))
+    return "sha256:" + _raw_sha256_json(data)
 
 
 def new_id(prefix: str) -> str:

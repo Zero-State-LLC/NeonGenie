@@ -1,7 +1,7 @@
 ---
 name: neon-genie
 description: Audit products and opportunities with labeled evidence.
-version: 3.36.0
+version: 4.0.0
 author: Daniel Meyer (scrimshawlife-ctrl), Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -78,11 +78,15 @@ terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do check")
 terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do wizard --preset product-audit --print-only --json")
 terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do wizard --path quick --auto")
 terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do run --recipe product-audit --out out/neon-genie/demo")
+terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do scan --notes notes.md")
+terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do compose --notes notes.md --out out/neon-genie/idea")
+terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do gate --packet out/neon-genie/idea/opportunity.packet.json --type opportunity")
 terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do privacy --json")
 terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do eval")
+terminal(command="python ${HERMES_SKILL_DIR}/scripts/neon_genie.py do test")
 ```
 
-Jobs: `doctor` (full smoke), `wizard` (guided packaging), `privacy` (resolved boundary), `check` (skill integrity), `run` (brief/recipe → envelope), `capabilities` (JSON surface), `dist` (hub mirrors), `recipe` (named example), `route` / `validate` / `receipt` / `envelope`, `eval` / `transcripts`, `behavioral` / `runtime`, `learn` / `reconcile` (PROPOSED ledger only), `release-check`.
+Jobs: `doctor` (full smoke), `wizard` (guided packaging), `privacy` (resolved boundary), `check` (skill integrity), `run` (brief/recipe → envelope), `scan` (notes contradiction & secret scan), `compose` (notes → validated 1.3.0 workspace + sidecar), `gate` (unified fail-closed Gate Engine audit), `capabilities` (JSON surface), `dist` (hub mirrors), `recipe` (named example), `route` / `validate` / `receipt` / `envelope`, `test` (all unit & audit suites), `eval` / `transcripts`, `behavioral` / `runtime`, `learn` / `reconcile` (PROPOSED ledger only), `release-check`.
 
 ## Procedure
 
@@ -244,8 +248,6 @@ Jobs: `doctor` (full smoke), `wizard` (guided packaging), `privacy` (resolved bo
     - `research` — the gathering record. Offline records stay empty of OBSERVED claims. An optional per-idea pass fetches free pages first (robots-aware). A free fetch is OBSERVED only with an http(s) URL, a real retrieval date, and a complete source body. Text queries may call Firecrawl `POST /search` (`https://api.firecrawl.dev/v2/search`; v1 `/search` responses are accepted) only when `NEON_GENIE_RESEARCH_PAID=1` and `FIRECRAWL_API_KEY` are both set. `NEON_GENIE_SEARCH_API_KEY` does not enable it. Optional markdown scrape of those top results stays off unless `NEON_GENIE_FIRECRAWL_SCRAPE=1`. Cost is credits times `DOLLARS_PER_CREDIT` in `scripts/firecrawl_client.py` (default `0.005`, Hobby pay-as-you-go: 1,000 credits per $5). Search is 2 credits per 10 results, rounded up; scrape adds 1 credit per result. Caps stay 5 calls and $0.20 per idea and $1.00 per run. A call that would exceed a cap is not sent. HTTP errors, timeouts, and 403s are `NOT_FETCHED`. A 429 or 5xx retries once, with backoff, then is `NOT_FETCHED`. A secret-like query is not sent. A Firecrawl hit is not OBSERVED. Firecrawl hits, Jev reconcile lines, and unreviewed scanner notes are not part of the packet. They are written to a sidecar file next to the packet (`<packet>.research.md`), labeled `Research (unreviewed, needs a person's review)`. The packet may carry one line pointing at that file. Nothing in the sidecar is OBSERVED. It does not reach the main page. The Jev reconcile step stays off unless `NEON_GENIE_RESEARCH_PAID=1`. When it runs, one call (at most two per idea) compares each kept fact with the notes. Jev returns a choice, not prose. The sentence is AGREES, CONTRADICTS, or NOT_APPLICABLE plus the quoted note line. If `TYPESAFE_AI_API_KEY` is unset, each fact is NOT_COMPUTABLE and nothing is invented. CI injects a mock transport and a mock Jev client. No source is invented.
 
     An OBSERVED object fails when any of its string fields is a sentinel date or contains a placeholder word, including `note` (NG-LABEL-001). A cited quote fails when it does not support the claim (NG-LABEL-002): negation flips polarity, and a number counts only as a whole token. When the quote check is inconclusive, a pluggable quote judge may decide; with no judge the claim fails closed (NG-LABEL-003). An optional Jev correctness diagnostic can quote a document line and the conflicting SOURCE_NOTES line; it is off unless enabled, and golden evals do not call it. The per-idea reconcile step uses the same Jev client and is off unless `NEON_GENIE_RESEARCH_PAID=1`. Packets below 1.2.0 stay valid. Migrations: `references/schemas/migrations/1.1.0-to-1.2.0.md` and `references/schemas/migrations/1.2.0-to-1.3.0.md`.
-
-    Packets with `schema_version` below 1.2.0 stay valid. Migration: `references/schemas/migrations/1.1.0-to-1.2.0.md`.
 
 11. **Promotion ladder.** `RAW_SIGNAL` → `MAPPED` → `CONCEPTUAL` → `TESTABLE` → `SERVICE_FIRST` → `SERVICE_PROVEN` → `SPEC_COMPLETE` → `WAYFINDER_READY` → `BUILD_READY` → `CANON_CANDIDATE` → `ARCHIVED` / `NOT_COMPUTABLE`. A composite score may never override a mandatory gate failure. Completion: promotion state matches the weakest mandatory gate.
 
@@ -460,6 +462,7 @@ Hermes Hub installs only `SKILL.md` plus **explicitly path-referenced** files un
 - `references/schemas/wayfinder-execution-packet.schema.json`
 - `references/schemas/wizard-answers.v1.schema.json`
 - `references/schemas/zero-option-packet.schema.json`
+- `references/source-and-upgrades.md`
 - `references/wizard.md`
 - `scripts/audit_release_version.py`
 - `scripts/build_envelope.py`
@@ -467,14 +470,29 @@ Hermes Hub installs only `SKILL.md` plus **explicitly path-referenced** files un
 - `scripts/capabilities.py`
 - `scripts/check_behavioral_invariants.py`
 - `scripts/check_transcripts.py`
+- `scripts/compose_packet.py`
 - `scripts/distribution_spine.py`
 - `scripts/doctor.py`
 - `scripts/firecrawl_client.py`
+- `scripts/gate_audit.py`
 - `scripts/hermes_runtime_smoke.py`
 - `scripts/jev_client.py`
 - `scripts/judge_eval.py`
 - `scripts/lineage.py`
 - `scripts/neon_genie.py`
+- `scripts/ng/__init__.py`
+- `scripts/ng/compose/__init__.py`
+- `scripts/ng/compose/assemble.py`
+- `scripts/ng/compose/constants.py`
+- `scripts/ng/compose/kill_math.py`
+- `scripts/ng/compose/note_scanner.py`
+- `scripts/ng/compose/page_budget.py`
+- `scripts/ng/compose/validators.py`
+- `scripts/ng/gate_engine.py`
+- `scripts/ng/io_utils.py`
+- `scripts/ng/net_guard.py`
+- `scripts/ng/schema_validator.py`
+- `scripts/ng/secrets.py`
 - `scripts/packet_compose.py`
 - `scripts/paths.py`
 - `scripts/privacy_diagnostics.py`
@@ -489,9 +507,11 @@ Hermes Hub installs only `SKILL.md` plus **explicitly path-referenced** files un
 - `scripts/release_check.py`
 - `scripts/research_mode.py`
 - `scripts/route_profiles.py`
+- `scripts/run_all_tests.py`
 - `scripts/run_fixture_invariants.py`
 - `scripts/run_hermes_evals.py`
 - `scripts/run_job.py`
+- `scripts/scan_notes.py`
 - `scripts/validate_hermes_skill.py`
 - `scripts/validate_packet.py`
 - `scripts/wizard.py`

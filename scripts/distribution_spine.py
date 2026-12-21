@@ -28,6 +28,15 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_ROOT = SCRIPT_DIR.parent
 DIST_FILE = SKILL_ROOT / "distribution.yaml"
 
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from ng.io_utils import (  # noqa: E402
+    parse_simple_yaml as load_simple_yaml,
+    sha256_file as file_sha256,
+    strip_yaml_scalar as _parse_scalar,
+)
+
 # Hermes Hub path extraction (must match hermes-agent tools/skills_hub.py)
 _HUB_LINK_RE = re.compile(
     r"(?:\]\(|`|(?:^|[\s\"']))((?:references|templates|scripts|assets|examples)/[^\s)`\"'<>]+)",
@@ -36,107 +45,6 @@ _HUB_LINK_RE = re.compile(
 
 MARK_BEGIN = "<!-- BEGIN HUB_SUPPORT_FILES (generated; do not edit) -->"
 MARK_END = "<!-- END HUB_SUPPORT_FILES -->"
-
-
-# ---------------------------------------------------------------------------
-# Minimal YAML subset (enough for distribution.yaml; stdlib only)
-# ---------------------------------------------------------------------------
-
-
-def _parse_scalar(raw: str) -> Any:
-    s = raw.strip()
-    if not s or s.startswith("#"):
-        return None
-    if "#" in s and not (s.startswith('"') or s.startswith("'")):
-        s = s.split("#", 1)[0].rstrip()
-    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
-        return s[1:-1]
-    if s in {"true", "True"}:
-        return True
-    if s in {"false", "False"}:
-        return False
-    if s in {"null", "Null", "~"}:
-        return None
-    if re.fullmatch(r"-?\d+", s):
-        return int(s)
-    return s
-
-
-def load_simple_yaml(text: str) -> dict[str, Any]:
-    """Parse a constrained YAML subset: nested maps + lists of scalars/maps."""
-    lines = text.splitlines()
-    root: dict[str, Any] = {}
-    # stack of (indent, container)
-    stack: list[tuple[int, Any]] = [(-1, root)]
-
-    def current_container(indent: int) -> Any:
-        while len(stack) > 1 and stack[-1][0] >= indent:
-            stack.pop()
-        return stack[-1][1]
-
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if not line.strip() or line.lstrip().startswith("#"):
-            i += 1
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        content = line.strip()
-        cont = current_container(indent)
-
-        if content.startswith("- "):
-            item_raw = content[2:].strip()
-            if isinstance(cont, list):
-                if ":" in item_raw and not item_raw.startswith(("{", "[")):
-                    # list of maps: - key: value
-                    key, _, val = item_raw.partition(":")
-                    obj: dict[str, Any] = {key.strip(): _parse_scalar(val)}
-                    cont.append(obj)
-                    stack.append((indent, obj))
-                else:
-                    cont.append(_parse_scalar(item_raw))
-            else:
-                raise ValueError(f"list item under non-list at line {i + 1}: {line}")
-            i += 1
-            continue
-
-        if ":" in content:
-            key, _, val = content.partition(":")
-            key = key.strip()
-            val = val.strip()
-            if not isinstance(cont, dict):
-                # continuing a list-of-maps entry
-                if stack and isinstance(stack[-1][1], dict) and stack[-1][0] == indent:
-                    cont = stack[-1][1]
-                else:
-                    raise ValueError(f"map key under non-map at line {i + 1}: {line}")
-            if val == "":
-                # peek next non-empty
-                j = i + 1
-                while j < len(lines) and (not lines[j].strip() or lines[j].lstrip().startswith("#")):
-                    j += 1
-                if j < len(lines):
-                    nxt = lines[j]
-                    nindent = len(nxt) - len(nxt.lstrip(" "))
-                    if nindent > indent and nxt.strip().startswith("- "):
-                        child: list[Any] = []
-                        cont[key] = child
-                        stack.append((indent, child))
-                    elif nindent > indent:
-                        child_m: dict[str, Any] = {}
-                        cont[key] = child_m
-                        stack.append((indent, child_m))
-                    else:
-                        cont[key] = {}
-                else:
-                    cont[key] = {}
-            else:
-                cont[key] = _parse_scalar(val)
-            i += 1
-            continue
-
-        raise ValueError(f"unparsed YAML line {i + 1}: {line}")
-    return root
 
 
 def load_distribution(root: Path = SKILL_ROOT) -> dict[str, Any]:
@@ -149,14 +57,6 @@ def load_distribution(root: Path = SKILL_ROOT) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Filesystem helpers
 # ---------------------------------------------------------------------------
-
-
-def file_sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def iter_files(base: Path) -> list[Path]:
@@ -426,8 +326,8 @@ def sync_hub_package(root: Path, dist: dict[str, Any]) -> Path:
                 ignored.add(name)
         return ignored
 
-    # Drop leftover package-only noise from prior syncs (Pages, hallmark, etc.)
-    for leftover in (".hallmark",):
+    # Drop leftover package-only noise from prior syncs (while preserving LICENSE & .github)
+    for leftover in (".hallmark", "CHANGELOG.md"):
         p = dest / leftover
         if p.is_dir():
             shutil.rmtree(p)
@@ -488,7 +388,8 @@ def verify_package_parity(root: Path, dist: dict[str, Any]) -> list[str]:
             return []
         return [f"NG-PKG-013: hub package missing: {pkg_rel}"]
     patterns = list(dist.get("package_parity_globs") or [])
-    for rel in expand_globs(root, patterns):
+    excludes = list((dist.get("hub_package") or {}).get("exclude") or [])
+    for rel in expand_globs(root, patterns, excludes):
         # skip nested skills path
         if rel.startswith("skills/"):
             continue

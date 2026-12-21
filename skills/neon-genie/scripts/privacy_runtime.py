@@ -9,9 +9,23 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+import sys
 from pathlib import Path
 from typing import Any
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from ng.io_utils import (  # noqa: E402
+    parse_simple_yaml as _ng_parse_simple_yaml,
+    strip_yaml_scalar as _ng_strip_yaml_scalar,
+    utc_now,
+)
+from ng.secrets import (  # noqa: E402
+    redact_text as _ng_redact_text,
+    scan_runtime_findings as _ng_scan_runtime_findings,
+)
 
 CONTRACT_VERSION = "1.0.0"
 SUPPORTED_CONTRACT_VERSIONS = frozenset({"1.0.0"})
@@ -78,33 +92,7 @@ FORBIDDEN_CONSENT_SCOPES = frozenset(
     }
 )
 
-_FINDERS = (
-    ("private_key", "high", r"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----", "block_egress"),
-    ("github_token", "high", r"\b(?:ghp|github_pat)_[A-Za-z0-9_]{20,}\b", "block_egress"),
-    ("api_key", "high", r"\b(?:sk|pk)_[A-Za-z0-9]{20,}\b", "block_egress"),
-    ("bearer_token", "high", r"\bBearer\s+[A-Za-z0-9._~-]{16,}\b", "block_egress"),
-    (
-        "connection_string",
-        "high",
-        r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^\s]+",
-        "block_egress",
-    ),
-    ("payment_card", "high", r"\b(?:\d[ -]*?){13,16}\b", "block_egress"),
-)
-
-_REDACT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("PRIVATE_KEY", re.compile(r"-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----.*?-----END (?:[A-Z ]+ )?PRIVATE KEY-----", re.S | re.I)),
-    ("GITHUB_TOKEN", re.compile(r"\b(?:ghp|github_pat)_[A-Za-z0-9_]{20,}\b", re.I)),
-    ("API_KEY", re.compile(r"\b(?:sk|pk)_[A-Za-z0-9]{20,}\b", re.I)),
-    ("BEARER", re.compile(r"\bBearer\s+[A-Za-z0-9._~-]{16,}\b", re.I)),
-    ("CONNECTION", re.compile(r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^\s]+", re.I)),
-    ("CARD", re.compile(r"\b(?:\d[ -]*?){13,16}\b")),
-    ("EMAIL", re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b")),
-]
-
-
-def utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+# Canonical secret/PII patterns live in scripts/ng/secrets.py (single source of truth).
 
 
 def assert_contract_version(version: str | None) -> None:
@@ -181,47 +169,7 @@ def default_privacy_context(
 
 def privacy_findings(payload: str) -> list[dict[str, str]]:
     """Return classifications only — never include matched secret substrings."""
-    findings: list[dict[str, str]] = []
-    for category, confidence, pattern, action in _FINDERS:
-        for match in re.finditer(pattern, payload, re.IGNORECASE):
-            findings.append(
-                {
-                    "category": category,
-                    "confidence": confidence,
-                    "action": action,
-                    "location": f"character:{match.start()}-{match.end()}",
-                }
-            )
-    emails = list(re.finditer(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b", payload))
-    if len(emails) >= 3:
-        findings.append(
-            {
-                "category": "private_email_list",
-                "confidence": "high",
-                "action": "request_consent",
-                "location": "multiple_email_addresses",
-            }
-        )
-    elif emails:
-        findings.append(
-            {
-                "category": "email_address",
-                "confidence": "medium",
-                "action": "redact",
-                "location": f"character:{emails[0].start()}-{emails[-1].end()}",
-            }
-        )
-    # Customer-list style signals (names/emails/phones enumerations)
-    if re.search(r"\b(customer\s+list|crm\s+export|mailing\s+list)\b", payload, re.I):
-        findings.append(
-            {
-                "category": "private_customer_list",
-                "confidence": "high",
-                "action": "request_consent",
-                "location": "customer_list_marker",
-            }
-        )
-    return findings
+    return _ng_scan_runtime_findings(payload)
 
 
 def redact_payload(payload: str) -> dict[str, Any]:
@@ -230,24 +178,7 @@ def redact_payload(payload: str) -> dict[str, Any]:
     Secrets and private identifiers are replaced with category tokens. The
     original private source content is never returned and must not be persisted.
     """
-    text = payload
-    categories: list[str] = []
-    for label, pattern in _REDACT_PATTERNS:
-        if pattern.search(text):
-            categories.append(label.lower())
-            text = pattern.sub(f"[{label}_REDACTED]", text)
-    # Collapse whitespace for a stable minimized query
-    minimized = re.sub(r"\s+", " ", text).strip()
-    applied = bool(categories)
-    return {
-        "safe_query": minimized,
-        "redaction_applied": applied,
-        "redacted_categories": sorted(set(categories)),
-        "content_fingerprint": "sha256:"
-        + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16],
-        # Never store original payload.
-        "private_source_persisted": False,
-    }
+    return _ng_redact_text(payload)
 
 
 def _consent_matches(
@@ -619,112 +550,16 @@ def learning_ledger_privacy_fields(privacy: dict[str, Any] | None) -> dict[str, 
 
 
 def _strip_yaml_scalar(raw: str) -> Any:
-    s = raw.strip()
-    if not s or s == "~" or s == "null":
-        return None
-    if s.startswith("#"):
-        return None
-    # drop inline comments when not inside quotes
-    if s[0] not in "'\"" and " #" in s:
-        s = s.split(" #", 1)[0].rstrip()
-    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
-        return s[1:-1]
-    if s in {"true", "True"}:
-        return True
-    if s in {"false", "False"}:
-        return False
-    return s
+    return _ng_strip_yaml_scalar(raw)
 
 
 def _parse_indent_yaml(text: str) -> dict[str, Any]:
-    """Minimal indented YAML subset (maps + string/bool lists) — stdlib only."""
-    lines: list[tuple[int, str]] = []
-    for raw in text.splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
-            continue
-        # count leading spaces (tabs → 2 spaces)
-        expanded = raw.replace("\t", "  ")
-        indent = len(expanded) - len(expanded.lstrip(" "))
-        lines.append((indent, expanded.lstrip(" ")))
-
-    def parse_block(start: int, base_indent: int) -> tuple[Any, int]:
-        if start >= len(lines):
-            return {}, start
-        # list block?
-        if lines[start][1].startswith("- ") and lines[start][0] == base_indent:
-            items: list[Any] = []
-            i = start
-            while i < len(lines) and lines[i][0] == base_indent and lines[i][1].startswith("- "):
-                item_body = lines[i][1][2:].strip()
-                if not item_body:
-                    # nested map under list item
-                    child, i = parse_block(i + 1, base_indent + 2)
-                    items.append(child)
-                    continue
-                if ":" in item_body and not item_body.startswith("http"):
-                    # inline key: value starting a map item
-                    key, _, rest = item_body.partition(":")
-                    node: dict[str, Any] = {key.strip(): _strip_yaml_scalar(rest)}
-                    i += 1
-                    while i < len(lines) and lines[i][0] > base_indent:
-                        if lines[i][0] == base_indent + 2 and not lines[i][1].startswith("- "):
-                            k, _, r = lines[i][1].partition(":")
-                            k = k.strip()
-                            r = r.strip()
-                            if r == "" or r is None:
-                                # nested
-                                nested, i = parse_block(i + 1, lines[i][0] + 2)
-                                node[k] = nested
-                            else:
-                                # could be list marker on following lines
-                                if i + 1 < len(lines) and lines[i + 1][0] > lines[i][0] and lines[i + 1][1].startswith("- "):
-                                    nested, i = parse_block(i + 1, lines[i + 1][0])
-                                    node[k] = nested
-                                else:
-                                    node[k] = _strip_yaml_scalar(r)
-                                    i += 1
-                        elif lines[i][1].startswith("- ") and lines[i][0] >= base_indent + 2:
-                            # shouldn't normally hit for map item values without key
-                            break
-                        else:
-                            break
-                    items.append(node)
-                    continue
-                items.append(_strip_yaml_scalar(item_body))
-                i += 1
-            return items, i
-
-        # mapping block
-        result: dict[str, Any] = {}
-        i = start
-        while i < len(lines) and lines[i][0] == base_indent and not lines[i][1].startswith("- "):
-            line = lines[i][1]
-            if ":" not in line:
-                i += 1
-                continue
-            key, _, rest = line.partition(":")
-            key = key.strip()
-            rest = rest.strip()
-            if rest != "":
-                result[key] = _strip_yaml_scalar(rest)
-                i += 1
-            else:
-                # nested block
-                if i + 1 >= len(lines) or lines[i + 1][0] <= base_indent:
-                    result[key] = {}
-                    i += 1
-                else:
-                    child_indent = lines[i + 1][0]
-                    nested, i = parse_block(i + 1, child_indent)
-                    result[key] = nested
-        return result, i
-
-    root, _ = parse_block(0, lines[0][0] if lines else 0)
-    return root if isinstance(root, dict) else {}
+    """Minimal indented YAML subset delegated to ``ng.io_utils.parse_simple_yaml``."""
+    return _ng_parse_simple_yaml(text, strict=False)
 
 
 def _parse_simple_yaml_map(text: str) -> dict[str, Any]:
-    """Parse brief YAML for privacy/research (stdlib first; optional PyYAML)."""
+    """Parse brief YAML for privacy/research (optional PyYAML, else stdlib subset)."""
     try:
         import yaml  # type: ignore
 
@@ -733,51 +568,7 @@ def _parse_simple_yaml_map(text: str) -> dict[str, Any]:
             return data
     except Exception:
         pass
-
-    try:
-        return _parse_indent_yaml(text)
-    except Exception:
-        # last-resort regex extraction
-        result: dict[str, Any] = {}
-        m = re.search(r"(?m)^privacy:\s*$", text)
-        if m:
-            block = text[m.end() :]
-            next_top = re.search(r"(?m)^[a-zA-Z_]", block)
-            if next_top:
-                block = block[: next_top.start()]
-            mode_m = re.search(r"(?m)^\s+mode:\s*[\"']?([a-z_]+)[\"']?", block)
-            if mode_m:
-                result.setdefault("privacy", {})["mode"] = mode_m.group(1)
-            ad_m = re.search(r"approved_domains:\s*\n((?:\s+-\s+.+\n?)*)", block)
-            if ad_m:
-                domains = [
-                    re.sub(r'^\s*-\s*[\"\']?|[\"\']\s*$', "", ln).strip()
-                    for ln in ad_m.group(1).splitlines()
-                    if ln.strip().startswith("-")
-                ]
-                result.setdefault("privacy", {})["approved_domains"] = [d for d in domains if d]
-            tools_m = re.search(r"approved_tool_classes:\s*\n((?:\s+-\s+.+\n?)*)", block)
-            if tools_m:
-                tools = [
-                    re.sub(r'^\s*-\s*[\"\']?|[\"\']\s*$', "", ln).strip()
-                    for ln in tools_m.group(1).splitlines()
-                    if ln.strip().startswith("-")
-                ]
-                result.setdefault("privacy", {})["approved_tool_classes"] = [t for t in tools if t]
-        rm = re.search(r"(?m)^research:\s*\n((?:\s+.+\n?)*)", text)
-        if rm:
-            rblock = rm.group(1)
-            research: dict[str, Any] = {}
-            em = re.search(r"(?m)^\s+enabled:\s*(true|false)", rblock)
-            if em:
-                research["enabled"] = em.group(1) == "true"
-            om = re.search(r"(?m)^\s+offline:\s*(true|false)", rblock)
-            if om:
-                research["offline"] = om.group(1) == "true"
-            if research:
-                result["research"] = research
-        return result
-
+    return _ng_parse_simple_yaml(text, strict=False)
 
 
 def resolve_privacy_config_from_brief(
@@ -790,31 +581,12 @@ def resolve_privacy_config_from_brief(
     if brief is None:
         return default_privacy_context(artifact_path)
     if isinstance(brief, Path):
-        text = brief.read_text(encoding="utf-8")
-        data = _parse_simple_yaml_map(text)
-        # Prefer full parse if available
-        try:
-            import yaml  # type: ignore
-
-            loaded = yaml.safe_load(text)
-            if isinstance(loaded, dict):
-                data = loaded
-        except Exception:
-            pass
+        data = _parse_simple_yaml_map(brief.read_text(encoding="utf-8"))
     elif isinstance(brief, str):
-        # path or raw yaml
         p = Path(brief)
         if p.is_file():
             return resolve_privacy_config_from_brief(p, artifact_path=artifact_path)
         data = _parse_simple_yaml_map(brief)
-        try:
-            import yaml  # type: ignore
-
-            loaded = yaml.safe_load(brief)
-            if isinstance(loaded, dict):
-                data = loaded
-        except Exception:
-            pass
     elif isinstance(brief, dict):
         data = brief
     else:

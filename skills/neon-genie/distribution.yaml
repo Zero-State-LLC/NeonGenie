@@ -66,16 +66,21 @@ hub_package:
     - "*.pyc"
     - .venv
     - venv
+    - scripts/test_*.py
     - .github/CODEOWNERS
-    - .github/pull_request_template.md
-    - .github/workflows/codeql.yml
     - .github/workflows/project-collaboration.yml
 
 # Globs (relative to skill root) that must appear as file-level refs in SKILL.md
 # for Hermes Hub install selection. Regenerated into the marked section.
 hub_support_globs:
+  - scripts/ng/*.py
+  - scripts/ng/compose/*.py
   - scripts/paths.py
   - scripts/neon_genie.py
+  - scripts/scan_notes.py
+  - scripts/compose_packet.py
+  - scripts/gate_audit.py
+  - scripts/run_all_tests.py
   - scripts/privacy_runtime.py
   - scripts/privacy_diagnostics.py
   - scripts/doctor.py
@@ -101,18 +106,16 @@ hub_support_globs:
   - scripts/hermes_runtime_smoke.py
   - scripts/lineage.py
   - scripts/build_envelope.py
-  - scripts/test_run_envelope.py
   - scripts/run_job.py
   - scripts/wizard.py
   - scripts/capabilities.py
-  - scripts/test_operator_surface.py
   - scripts/reconcile_learning.py
-  - scripts/test_learning_reconcile.py
   - scripts/release_check.py
   - scripts/privacy_preflight.py
   - scripts/privacy_report.py
   - references/profile-routing.md
   - references/output-selection.md
+  - references/source-and-upgrades.md
   - references/VERSION
   - references/gates.yaml
   - references/manifest.json
@@ -157,7 +160,7 @@ package_parity_globs:
   - VERSION
   - manifest.json
   - distribution.yaml
-  - scripts/*.py
+  - scripts/**/*.py
   - references/**
   - schemas/**
   - profiles/**

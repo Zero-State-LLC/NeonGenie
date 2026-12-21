@@ -3,7 +3,7 @@
   "use strict";
 
   const INSTALL =
-    "hermes skills install scrimshawlife-ctrl/NeonGenie/skills/neon-genie";
+    "hermes skills install Zero-State-LLC/NeonGenie/skills/neon-genie";
 
   /* —— Reveal —— */
   const revealEls = document.querySelectorAll(".reveal");

@@ -4,8 +4,8 @@
 
 ### Product & opportunity intelligence for Hermes
 
-[![Version](https://img.shields.io/badge/version-3.36.0-7c3aed?style=for-the-badge)](./manifest.json)
-[![Hermes Skill Evals](https://img.shields.io/github/actions/workflow/status/scrimshawlife-ctrl/NeonGenie/hermes-evals.yml?branch=main&label=hermes-evals&style=for-the-badge)](./.github/workflows/hermes-evals.yml)
+[![Version](https://img.shields.io/badge/version-4.0.0-7c3aed?style=for-the-badge)](./manifest.json)
+[![Hermes Skill Evals](https://img.shields.io/github/actions/workflow/status/Zero-State-LLC/NeonGenie/hermes-evals.yml?branch=main&label=hermes-evals&style=for-the-badge)](./.github/workflows/hermes-evals.yml)
 [![Authority](https://img.shields.io/badge/authority-advisory%20only-0ea5e9?style=for-the-badge)](#what-it-will-not-do)
 [![Privacy](https://img.shields.io/badge/privacy-by%20construction-a855f7?style=for-the-badge)](./PRIVACY.md)
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=for-the-badge)](./LICENSE)
@@ -16,7 +16,7 @@
 
 Neon Genie is a Hermes skill for people turning ideas into roadmaps and approaches under real constraints (solo, between jobs, limited money). It labels what is known vs guessed, asks for missing private facts, and **refuses to invent** what it cannot know.
 
-[Website](https://scrimshawlife-ctrl.github.io/NeonGenie/) · [Install](#install) · [Use it](#use-it-in-hermes) · [Privacy](./PRIVACY.md) · [Demo](./docs/DEMO.md)
+[Website](https://zero-state-llc.github.io/NeonGenie/) · [Install](#install) · [Use it](#use-it-in-hermes) · [Privacy](./PRIVACY.md) · [Demo](./docs/DEMO.md)
 
 </div>
 
@@ -48,7 +48,7 @@ Then reload or restart Hermes.
 
 ```bash
 git clone https://github.com/Zero-State-LLC/NeonGenie.git
-# mirror: https://github.com/scrimshawlife-ctrl/NeonGenie.git
+# mirror: https://github.com/Zero-State-LLC/NeonGenie.git
 cd NeonGenie
 ./install.sh
 python scripts/neon_genie.py do wizard --path quick --auto
@@ -208,7 +208,7 @@ python scripts/neon_genie.py do run --recipe commercial --out out/neon-genie/aud
 
 | Link | What it is |
 |------|------------|
-| [Website](https://scrimshawlife-ctrl.github.io/NeonGenie/) | Short landing page |
+| [Website](https://zero-state-llc.github.io/NeonGenie/) | Short landing page |
 | [QUICKSTART.md](./QUICKSTART.md) | Install + prompts |
 | [docs/DEMO.md](./docs/DEMO.md) | 10-minute walkthrough |
 | [docs/PREMIERE.md](./docs/PREMIERE.md) | Why this vs free-form idea chat |
@@ -217,12 +217,12 @@ python scripts/neon_genie.py do run --recipe commercial --out out/neon-genie/aud
 | [CHANGELOG.md](./CHANGELOG.md) | What’s new |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Development |
 
-**Version:** 3.36.0 · **License:** MIT · **Maintainers:** [Applied Alchemy Labs / @scrimshawlife-ctrl](https://github.com/scrimshawlife-ctrl) · [Zero-State-LLC](https://github.com/Zero-State-LLC)
+**Version:** 4.0.0 · **License:** MIT · **Maintainers:** [Applied Alchemy Labs / @scrimshawlife-ctrl](https://github.com/scrimshawlife-ctrl) · [Zero-State-LLC](https://github.com/Zero-State-LLC)
 
 ---
 
 <div align="center">
-<sub>Neon Genie v3.36.0 · advice only · evidence before invention</sub>
+<sub>Neon Genie v4.0.0 · advice only · evidence before invention</sub>
 </div>
 
 

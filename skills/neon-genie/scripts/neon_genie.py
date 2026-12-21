@@ -37,6 +37,18 @@ INTENTS: dict[str, dict[str, str]] = {
         "script": "run_job.py",
         "description": "Operator run: brief/recipe → workspace + envelope",
     },
+    "scan": {
+        "script": "scan_notes.py",
+        "description": "Scan operator notes for contradictions, math errors, and secrets",
+    },
+    "compose": {
+        "script": "compose_packet.py",
+        "description": "Compose validated 1.3.0 packet workspace + sidecar from notes",
+    },
+    "gate": {
+        "script": "gate_audit.py",
+        "description": "Run unified fail-closed Gate Engine audit on any packet",
+    },
     "wizard": {
         "script": "wizard.py",
         "description": "Guided packaging: resolve plan or quick onboarding",
@@ -97,6 +109,10 @@ INTENTS: dict[str, dict[str, str]] = {
         "script": "release_check.py",
         "description": "Pre-release version/changelog/dist gate",
     },
+    "test": {
+        "script": "run_all_tests.py",
+        "description": "Run all discovered unit and audit test suites",
+    },
 }
 
 # Everyday first in help; aliases for older script-style names
@@ -105,12 +121,15 @@ EVERYDAY = (
     "check",
     "wizard",
     "run",
+    "scan",
+    "compose",
+    "gate",
     "recipe",
     "route",
     "validate",
     "capabilities",
 )
-VERIFY = ("eval", "transcripts", "behavioral", "runtime", "dist", "release-check", "privacy")
+VERIFY = ("test", "eval", "transcripts", "behavioral", "runtime", "dist", "release-check", "privacy")
 OUTCOMES = ("receipt", "envelope", "learn", "reconcile")
 
 ALIASES = {

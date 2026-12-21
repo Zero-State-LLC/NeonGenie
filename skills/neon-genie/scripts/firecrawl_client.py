@@ -20,12 +20,20 @@ Credit model (docs.firecrawl.dev/billing, read 2026-10-01):
 from __future__ import annotations
 
 import json
+import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any, Callable
 
-import privacy_preflight
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+import privacy_preflight  # noqa: E402
+from ng.net_guard import NoRedirectHandler as _NoRedirect, read_limited as _ng_read_limited  # noqa: E402
 
 FIRECRAWL_KEY_ENV = "FIRECRAWL_API_KEY"
 SCRAPE_FLAG_ENV = "NEON_GENIE_FIRECRAWL_SCRAPE"
@@ -101,16 +109,8 @@ def extract_hits(payload: Any) -> tuple[list[Any], int | None]:
     raise FirecrawlError("bad_response")
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
-        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
-
-
 def _read_limited(source: Any) -> bytes:
-    raw = source.read(MAX_RESPONSE_BYTES + 1)
-    if not isinstance(raw, (bytes, bytearray)):
-        return b""
-    return bytes(raw)
+    return _ng_read_limited(source, MAX_RESPONSE_BYTES)
 
 
 def urllib_post(req: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
