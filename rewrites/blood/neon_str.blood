@@ -1,0 +1,404 @@
+// Shared string helpers for Neon Genie Blood ports.
+// Blood indexes strings by UTF-8 bytes; these helpers stay byte-oriented
+// and match Python 3 on the ASCII-heavy packaging inputs used here.
+
+fn str_lt(a: &str, b: &str) -> bool {
+    let na = a.len();
+    let nb = b.len();
+    let n = if na < nb { na } else { nb };
+    let mut i: usize = 0;
+    while i < n {
+        let ca = a[i] as u32;
+        let cb = b[i] as u32;
+        if ca < cb {
+            return true;
+        }
+        if ca > cb {
+            return false;
+        }
+        i = i + 1;
+    }
+    na < nb
+}
+
+fn cat2(a: &str, b: &str) -> String {
+    let mut s = String::from(a);
+    s.push_str(b);
+    s
+}
+
+fn cat3(a: &str, b: &str, c: &str) -> String {
+    let mut s = String::from(a);
+    s.push_str(b);
+    s.push_str(c);
+    s
+}
+
+fn cat4(a: &str, b: &str, c: &str, d: &str) -> String {
+    let mut s = String::from(a);
+    s.push_str(b);
+    s.push_str(c);
+    s.push_str(d);
+    s
+}
+
+fn substr(s: &str, start: usize, end: usize) -> String {
+    let mut o = String::new();
+    let n = s.len();
+    let mut i = start;
+    let stop = if end < n { end } else { n };
+    while i < stop {
+        o.push_str(char_to_string(s[i]));
+        i = i + 1;
+    }
+    o
+}
+
+fn slice_from(s: &str, start: usize) -> String {
+    substr(s, start, s.len())
+}
+
+fn is_space_byte(c: char) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0b' || c == '\x0c'
+}
+
+fn trim(s: &str) -> String {
+    let n = s.len();
+    let mut a: usize = 0;
+    while a < n && is_space_byte(s[a]) {
+        a = a + 1;
+    }
+    let mut b = n;
+    while b > a && is_space_byte(s[b - 1]) {
+        b = b - 1;
+    }
+    substr(s, a, b)
+}
+
+fn ltrim(s: &str) -> String {
+    let n = s.len();
+    let mut a: usize = 0;
+    while a < n && is_space_byte(s[a]) {
+        a = a + 1;
+    }
+    substr(s, a, n)
+}
+
+fn rtrim(s: &str) -> String {
+    let n = s.len();
+    let mut b = n;
+    while b > 0 && is_space_byte(s[b - 1]) {
+        b = b - 1;
+    }
+    substr(s, 0, b)
+}
+
+fn lower_ascii(s: &str) -> String {
+    let mut o = String::new();
+    let n = s.len();
+    let mut i: usize = 0;
+    while i < n {
+        let b = s.as_bytes()[i];
+        if b >= 65u8 && b <= 90u8 {
+            o.push_str(char_to_string(char_from_u32((b + 32u8) as u32)));
+        } else {
+            o.push_str(char_to_string(s[i]));
+        }
+        i = i + 1;
+    }
+    o
+}
+
+fn upper_ascii(s: &str) -> String {
+    let mut o = String::new();
+    let n = s.len();
+    let mut i: usize = 0;
+    while i < n {
+        let b = s.as_bytes()[i];
+        if b >= 97u8 && b <= 122u8 {
+            o.push_str(char_to_string(char_from_u32((b - 32u8) as u32)));
+        } else {
+            o.push_str(char_to_string(s[i]));
+        }
+        i = i + 1;
+    }
+    o
+}
+
+fn find_from(s: &str, needle: &str, start: usize) -> i32 {
+    let n = s.len();
+    let m = needle.len();
+    if m == 0 {
+        return start as i32;
+    }
+    if start > n {
+        return -1;
+    }
+    let mut i = start;
+    while i + m <= n {
+        let mut j: usize = 0;
+        let mut ok = true;
+        while j < m {
+            if s[i + j] != needle[j] {
+                ok = false;
+                break;
+            }
+            j = j + 1;
+        }
+        if ok {
+            return i as i32;
+        }
+        i = i + 1;
+    }
+    -1
+}
+
+fn find(s: &str, needle: &str) -> i32 {
+    find_from(s, needle, 0)
+}
+
+fn contains_at_line_start(text: &str, needle: &str) -> bool {
+    if text.starts_with(needle) {
+        return true;
+    }
+    let pat = cat2("\n", needle);
+    text.contains(pat.as_str())
+}
+
+fn replace_all(s: &str, old: &str, new: &str) -> String {
+    if old.len() == 0 {
+        return String::from(s);
+    }
+    let mut o = String::new();
+    let mut i: usize = 0;
+    let n = s.len();
+    while i < n {
+        let hit = find_from(s, old, i);
+        if hit < 0 {
+            o.push_str(substr(s, i, n).as_str());
+            break;
+        }
+        let h = hit as usize;
+        o.push_str(substr(s, i, h).as_str());
+        o.push_str(new);
+        i = h + old.len();
+    }
+    o
+}
+
+fn split_lines(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let n = s.len();
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    while i < n {
+        if s[i] == '\n' {
+            let mut end = i;
+            if end > start && s[end - 1] == '\r' {
+                end = end - 1;
+            }
+            out.push(substr(s, start, end));
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    if start < n || (n > 0 && s[n - 1] != '\n') {
+        if start <= n {
+            if start < n || out.len() == 0 {
+                if start < n {
+                    out.push(substr(s, start, n));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn split_char(s: &str, sep: char) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let n = s.len();
+    let mut start: usize = 0;
+    let mut i: usize = 0;
+    while i < n {
+        if s[i] == sep {
+            out.push(substr(s, start, i));
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    out.push(substr(s, start, n));
+    out
+}
+
+fn join_str(parts: &Vec<String>, sep: &str) -> String {
+    let mut o = String::new();
+    let n = parts.len();
+    let mut i: usize = 0;
+    while i < n {
+        if i > 0 {
+            o.push_str(sep);
+        }
+        o.push_str(parts[i].as_str());
+        i = i + 1;
+    }
+    o
+}
+
+fn join_amp(parts: &Vec<&str>, sep: &str) -> String {
+    let mut o = String::new();
+    let n = parts.len();
+    let mut i: usize = 0;
+    while i < n {
+        if i > 0 {
+            o.push_str(sep);
+        }
+        o.push_str(parts[i]);
+        i = i + 1;
+    }
+    o
+}
+
+fn is_alnum_byte(c: char) -> bool {
+    let b = c as u32;
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+fn is_word_byte(c: char) -> bool {
+    is_alnum_byte(c) || c == '_'
+}
+
+fn word_boundary_find(hay: &str, needle: &str) -> bool {
+    let n = hay.len();
+    let m = needle.len();
+    if m == 0 {
+        return true;
+    }
+    let mut i: usize = 0;
+    while i + m <= n {
+        let mut j: usize = 0;
+        let mut ok = true;
+        while j < m {
+            if hay[i + j] != needle[j] {
+                ok = false;
+                break;
+            }
+            j = j + 1;
+        }
+        if ok {
+            let left_ok = i == 0 || !is_word_byte(hay[i - 1]);
+            let right_ok = i + m == n || !is_word_byte(hay[i + m]);
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn str_lt(a: &str, b: &str) -> bool {
+    let n = if a.len() < b.len() { a.len() } else { b.len() };
+    let mut i: usize = 0;
+    while i < n {
+        if a[i] < b[i] {
+            return true;
+        }
+        if a[i] > b[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    a.len() < b.len()
+}
+
+fn starts_with_str(s: &str, p: &str) -> bool {
+    s.starts_with(p)
+}
+
+fn ends_with_str(s: &str, p: &str) -> bool {
+    s.ends_with(p)
+}
+
+fn strip_quotes(s: &str) -> String {
+    let t = trim(s);
+    let n = t.len();
+    if n >= 2 {
+        let a = t.as_str();
+        if (a[0] == '"' && a[n - 1] == '"') || (a[0] == '\'' && a[n - 1] == '\'') {
+            return substr(a, 1, n - 1);
+        }
+    }
+    t
+}
+
+fn repeat_str(s: &str, n: i32) -> String {
+    let mut o = String::new();
+    let mut i = 0;
+    while i < n {
+        o.push_str(s);
+        i = i + 1;
+    }
+    o
+}
+
+fn shell_quote(s: &str) -> String {
+    let mut o = String::from("'");
+    let n = s.len();
+    let mut i: usize = 0;
+    while i < n {
+        if s[i] == '\'' {
+            o.push_str("'\\''");
+        } else {
+            o.push_str(char_to_string(s[i]));
+        }
+        i = i + 1;
+    }
+    o.push_str("'");
+    o
+}
+
+fn basename(path: &str) -> String {
+    let n = path.len();
+    let mut i = n;
+    while i > 0 {
+        if path[i - 1] == '/' {
+            return substr(path, i, n);
+        }
+        i = i - 1;
+    }
+    String::from(path)
+}
+
+fn dirname(path: &str) -> String {
+    let n = path.len();
+    if n == 0 {
+        return String::from(".");
+    }
+    let mut i = n;
+    while i > 0 {
+        if path[i - 1] == '/' {
+            if i == 1 {
+                return String::from("/");
+            }
+            return substr(path, 0, i - 1);
+        }
+        i = i - 1;
+    }
+    String::from(".")
+}
+
+fn py_bool(v: bool) -> &str {
+    if v {
+        "True"
+    } else {
+        "False"
+    }
+}
+
+fn json_bool(v: bool) -> &str {
+    if v {
+        "true"
+    } else {
+        "false"
+    }
+}

@@ -1,0 +1,513 @@
+// Blood port of scripts/build_envelope.py
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+mod neon_privacy;
+mod neon_lineage;
+
+fn has_flag(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == flag { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn flag_val(flag: &str) -> String {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        let a = args_get(i);
+        if a == flag {
+            if i + 1 < n { return String::from(args_get(i + 1)); }
+        }
+        let pref = neon_str::cat2(flag, "=");
+        if a.starts_with(pref.as_str()) {
+            return neon_str::slice_from(a, pref.len());
+        }
+        i = i + 1;
+    }
+    String::new()
+}
+
+fn skip_name(name: &str) -> bool {
+    name == "run-envelope.json" || name == "_data_requests.json" || name == ".gitkeep" || name.starts_with(".")
+}
+
+fn rel_path(path: &str, base: &str, root: &str) -> String {
+    let r = neon_fs::rel_to(path, base);
+    if r.as_str() != path {
+        return r;
+    }
+    let r2 = neon_fs::rel_to(path, root);
+    if r2.as_str() != path {
+        return r2;
+    }
+    String::from(path)
+}
+
+fn json_list_or_empty(v: &neon_json::Json) -> neon_json::Json {
+    if neon_json::is_arr(v) { neon_json::clone_json(v) } else { neon_json::Json::Arr(Vec::new()) }
+}
+
+fn contains_str(items: &Vec<String>, v: &str) -> bool {
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        if items[i].as_str() == v { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn str_arr(items: &Vec<String>) -> neon_json::Json {
+    let mut arr: Vec<neon_json::Json> = Vec::new();
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        arr.push(neon_json::jstr(items[i].as_str()));
+        i = i + 1;
+    }
+    neon_json::Json::Arr(arr)
+}
+
+fn json_str_vec(v: &neon_json::Json) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if !neon_json::is_arr(v) { return out; }
+    let items = neon_json::arr_items(v);
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(neon_json::as_str(&items[i]));
+        i = i + 1;
+    }
+    out
+}
+
+fn drop_null_keys(v: &neon_json::Json) -> neon_json::Json {
+    let fields = neon_json::obj_fields(v);
+    let mut out: Vec<neon_json::Field> = Vec::new();
+    let n = fields.len();
+    let mut i: usize = 0;
+    while i < n {
+        if !neon_json::is_null(&fields[i].v) {
+            out.push(neon_json::field(fields[i].k.as_str(), neon_json::clone_json(&fields[i].v)));
+        }
+        i = i + 1;
+    }
+    neon_json::Json::Obj(out)
+}
+
+fn schema_id_for(kind: &str) -> String {
+    if kind == "run_receipt" {
+        return String::from("neon-genie/run-receipt");
+    }
+    if kind.ends_with("_packet") || kind == "commercial_simulation" || kind == "agentic_service_graph" {
+        return neon_str::cat2("neon-genie/", neon_str::replace_all(kind, "_", "-").as_str());
+    }
+    String::new()
+}
+
+fn print_help() {
+    println("usage: build_envelope.py [-h] --out-dir OUT_DIR [--recipe RECIPE]");
+    println("                         [--brief BRIEF] [--summary SUMMARY] [--write]");
+    println("                         [--stdout] [--validate]");
+}
+
+fn main() {
+    if has_flag("-h") || has_flag("--help") {
+        print_help();
+        return;
+    }
+    let root = neon_fs::skill_root();
+    let mut out_dir = flag_val("--out-dir");
+    if out_dir.len() == 0 {
+        eprintln("build_envelope.py: error: the following arguments are required: --out-dir");
+        process_exit(2);
+    }
+    if !neon_fs::is_abs(out_dir.as_str()) {
+        out_dir = neon_fs::join2(root.as_str(), out_dir.as_str());
+    }
+    out_dir = neon_fs::abs_path(out_dir.as_str());
+    if !neon_fs::is_dir(out_dir.as_str()) {
+        eprint("FAIL: NG-SCHEMA-001: out dir missing: ");
+        eprintln(out_dir.as_str());
+        process_exit(1);
+    }
+    let receipt_path = neon_fs::join2(out_dir.as_str(), "run-receipt.json");
+    if !neon_fs::is_file(receipt_path.as_str()) {
+        eprint("FAIL: NG-SCHEMA-002: run-receipt.json required before envelope: ");
+        eprintln(receipt_path.as_str());
+        process_exit(1);
+    }
+    let receipt = neon_json::parse(neon_fs::read_text(receipt_path.as_str()).as_str());
+    let mut privacy = neon_json::json_get(&receipt, "privacy");
+    if !neon_json::is_obj(&privacy) {
+        let empty_d: Vec<String> = Vec::new();
+        let empty_t: Vec<String> = Vec::new();
+        let empty_c: Vec<neon_json::Json> = Vec::new();
+        let empty_w: Vec<String> = Vec::new();
+        privacy = neon_privacy::default_privacy_context(out_dir.as_str(), "local_only", &empty_d, &empty_t, false, &empty_c, &empty_w);
+    }
+    let perr = neon_privacy::assert_envelope_privacy(&privacy);
+    if perr.len() > 0 {
+        eprint("FAIL: ");
+        eprintln(neon_privacy::sanitize_error_message(perr.as_str()).as_str());
+        process_exit(1);
+    }
+
+    let mut route = neon_json::Json::Obj(Vec::new());
+    let route_path = neon_fs::join2(out_dir.as_str(), "profile-route.json");
+    if neon_fs::is_file(route_path.as_str()) {
+        route = neon_json::parse(neon_fs::read_text(route_path.as_str()).as_str());
+    }
+    let mut profiles = json_str_vec(&neon_json::json_get(&route, "selected"));
+    if profiles.len() == 0 {
+        profiles = json_str_vec(&neon_json::json_get(&receipt, "profiles_loaded"));
+    }
+    if profiles.len() == 0 {
+        profiles.push(String::from("core"));
+    }
+    if !contains_str(&profiles, "core") {
+        let mut p2: Vec<String> = Vec::new();
+        p2.push(String::from("core"));
+        let n = profiles.len();
+        let mut i: usize = 0;
+        while i < n { p2.push(String::from(profiles[i].as_str())); i = i + 1; }
+        profiles = p2;
+    }
+    if !contains_str(&profiles, "privacy") {
+        profiles.push(String::from("privacy"));
+    }
+
+    let summary_path = neon_fs::join2(out_dir.as_str(), "recipe-summary.json");
+    let mut summary = neon_json::Json::Obj(Vec::new());
+    if neon_fs::is_file(summary_path.as_str()) {
+        summary = neon_json::parse(neon_fs::read_text(summary_path.as_str()).as_str());
+    }
+    let mut recipe = flag_val("--recipe");
+    if recipe.len() == 0 {
+        recipe = neon_json::as_str(&neon_json::json_get(&summary, "recipe"));
+        if recipe.as_str() == "null" { recipe = String::new(); }
+    }
+    let mut brief = flag_val("--brief");
+    if brief.len() == 0 {
+        let sb = neon_json::as_str(&neon_json::json_get(&summary, "brief"));
+        if sb.len() > 0 && sb.as_str() != "null" {
+            let cand = neon_fs::join2(root.as_str(), sb.as_str());
+            if neon_fs::is_file(cand.as_str()) {
+                brief = cand;
+            }
+        }
+    }
+
+    let skill_ver = neon_lineage::skill_version(root.as_str());
+    let rid = neon_lineage::run_id();
+    let req_id = neon_lineage::request_id();
+
+    let files = neon_fs::list_json_rglob(out_dir.as_str());
+    let mut artifacts: Vec<neon_json::Json> = Vec::new();
+    let mut parent_ids: Vec<String> = Vec::new();
+    let fn_ = files.len();
+    let mut fi: usize = 0;
+    while fi < fn_ {
+        let path = files[fi].as_str();
+        let name = neon_str::basename(path);
+        if skip_name(name.as_str()) {
+            fi = fi + 1;
+            continue;
+        }
+        let kind = neon_lineage::guess_artifact_type(path);
+        let aid = neon_lineage::artifact_id(kind.as_str());
+        let parent = neon_str::dirname(path);
+        let mut rel = String::from(name.as_str());
+        if parent.as_str() != out_dir.as_str() {
+            rel = rel_path(path, out_dir.as_str(), root.as_str());
+        }
+        let mut entry: Vec<neon_json::Field> = Vec::new();
+        entry.push(neon_json::field("artifact_id", neon_json::jstr(aid.as_str())));
+        entry.push(neon_json::field("type", neon_json::jstr(kind.as_str())));
+        entry.push(neon_json::field("path", neon_json::jstr(rel.as_str())));
+        entry.push(neon_json::field("content_hash", neon_json::jstr(neon_lineage::sha256_file(path).as_str())));
+        let mut parents: Vec<neon_json::Json> = Vec::new();
+        if parent_ids.len() > 0 {
+            parents.push(neon_json::jstr(parent_ids[0].as_str()));
+        }
+        entry.push(neon_json::field("parent_artifact_ids", neon_json::Json::Arr(parents)));
+        entry.push(neon_json::field("schema_version", neon_json::jstr("1.0.0")));
+        let sid = schema_id_for(kind.as_str());
+        if sid.len() > 0 {
+            entry.push(neon_json::field("schema_id", neon_json::jstr(sid.as_str())));
+        }
+        artifacts.push(neon_json::Json::Obj(entry));
+        parent_ids.push(aid);
+        fi = fi + 1;
+    }
+
+    // primary preference
+    let prefs = neon_lineage::primary_preference();
+    let mut primary = neon_json::Json::Null;
+    let mut pi: usize = 0;
+    while pi < prefs.len() {
+        if prefs[pi].as_str() != "run_receipt" {
+            let mut ai: usize = 0;
+            while ai < artifacts.len() {
+                let t = neon_json::as_str(&neon_json::json_get(&artifacts[ai], "type"));
+                if t.as_str() == prefs[pi].as_str() {
+                    primary = neon_json::clone_json(&artifacts[ai]);
+                    break;
+                }
+                ai = ai + 1;
+            }
+        }
+        if neon_json::is_obj(&primary) { break; }
+        pi = pi + 1;
+    }
+    if !neon_json::is_obj(&primary) {
+        let mut ai: usize = 0;
+        while ai < artifacts.len() {
+            let t = neon_json::as_str(&neon_json::json_get(&artifacts[ai], "type"));
+            if t.as_str() != "run_receipt" && t.as_str() != "recipe_summary" && t.as_str() != "profile_route" && t.as_str() != "data_request" {
+                primary = neon_json::clone_json(&artifacts[ai]);
+                break;
+            }
+            ai = ai + 1;
+        }
+    }
+    if !neon_json::is_obj(&primary) {
+        let mut ai: usize = 0;
+        while ai < artifacts.len() {
+            let t = neon_json::as_str(&neon_json::json_get(&artifacts[ai], "type"));
+            if t.as_str() == "run_receipt" {
+                primary = neon_json::clone_json(&artifacts[ai]);
+                break;
+            }
+            ai = ai + 1;
+        }
+    }
+    if !neon_json::is_obj(&primary) {
+        let aid = neon_lineage::artifact_id("run_receipt");
+        let mut entry: Vec<neon_json::Field> = Vec::new();
+        entry.push(neon_json::field("type", neon_json::jstr("run_receipt")));
+        entry.push(neon_json::field("path", neon_json::jstr("run-receipt.json")));
+        entry.push(neon_json::field("artifact_id", neon_json::jstr(aid.as_str())));
+        entry.push(neon_json::field("content_hash", neon_json::jstr(neon_lineage::sha256_file(receipt_path.as_str()).as_str())));
+        primary = neon_json::Json::Obj(entry);
+    }
+
+    let data_requests = json_list_or_empty(&neon_json::json_get(&receipt, "data_requests"));
+    let open_blocking = json_list_or_empty(&neon_json::json_get(&receipt, "open_blocking_requests"));
+    let gates_failed_v = neon_json::json_get(&receipt, "gates_failed");
+    let gates_failed = neon_json::arr_items(&gates_failed_v);
+    let mut gate_results: Vec<neon_json::Json> = Vec::new();
+    let mut gi: usize = 0;
+    while gi < gates_failed.len() {
+        let mut g: Vec<neon_json::Field> = Vec::new();
+        g.push(neon_json::field("gate", neon_json::jstr(neon_json::as_str(&gates_failed[gi]).as_str())));
+        g.push(neon_json::field("status", neon_json::jstr("FAIL")));
+        g.push(neon_json::field("detail", neon_json::jstr("from receipt")));
+        gate_results.push(neon_json::Json::Obj(g));
+        gi = gi + 1;
+    }
+    if neon_json::json_has(&receipt, "gate") {
+        let mut g: Vec<neon_json::Field> = Vec::new();
+        g.push(neon_json::field("gate", neon_json::jstr(neon_json::as_str(&neon_json::json_get(&receipt, "gate")).as_str())));
+        let st = neon_str::upper_ascii(neon_json::as_str(&neon_json::json_get(&receipt, "status")).as_str());
+        if st.as_str() == "GATE_FAIL" || st.as_str() == "NOT_COMPUTABLE" {
+            g.push(neon_json::field("status", neon_json::jstr("FAIL")));
+        } else {
+            g.push(neon_json::field("status", neon_json::jstr("INFO")));
+        }
+        gate_results.push(neon_json::Json::Obj(g));
+    }
+
+    let mut modes: Vec<neon_json::Field> = Vec::new();
+    modes.push(neon_json::field("OPEN", neon_json::jstr("complete")));
+    modes.push(neon_json::field("ALIGN", neon_json::jstr("complete")));
+    modes.push(neon_json::field("ASCEND", neon_json::jstr("complete")));
+    modes.push(neon_json::field("CLEAR", neon_json::jstr("complete")));
+    modes.push(neon_json::field("SEAL", neon_json::jstr("complete")));
+
+    let mut wayfinder_path = neon_json::Json::Null;
+    let mut ai: usize = 0;
+    while ai < artifacts.len() {
+        let t = neon_json::as_str(&neon_json::json_get(&artifacts[ai], "type"));
+        if t.as_str() == "wayfinder_execution_packet" {
+            wayfinder_path = neon_json::json_get(&artifacts[ai], "path");
+            break;
+        }
+        ai = ai + 1;
+    }
+
+    let mut stage = neon_json::as_str(&neon_json::json_get(&receipt, "stage"));
+    if stage.len() == 0 || stage.as_str() == "null" {
+        stage = neon_json::as_str(&neon_json::json_get(&summary, "stage"));
+    }
+    if stage.len() == 0 || stage.as_str() == "null" {
+        stage = String::from("shape");
+    }
+
+    let summary_text_flag = flag_val("--summary");
+    let mut req_summary = String::from(summary_text_flag.as_str());
+    if req_summary.len() == 0 {
+        if recipe.len() > 0 {
+            req_summary = neon_str::cat2("recipe:", recipe.as_str());
+        } else {
+            req_summary = String::from("neon-genie packaging run");
+        }
+    }
+
+    let mut brief_path_json = neon_json::Json::Null;
+    if brief.len() > 0 {
+        let bp = if neon_fs::is_abs(brief.as_str()) { neon_fs::abs_path(brief.as_str()) } else { neon_fs::join2(root.as_str(), brief.as_str()) };
+        brief_path_json = neon_json::jstr(rel_path(bp.as_str(), root.as_str(), root.as_str()).as_str());
+    } else {
+        let sb = neon_json::json_get(&summary, "brief");
+        if !neon_json::is_null(&sb) {
+            brief_path_json = sb;
+        }
+    }
+
+    let mut request_fields: Vec<neon_json::Field> = Vec::new();
+    request_fields.push(neon_json::field("request_id", neon_json::jstr(req_id.as_str())));
+    request_fields.push(neon_json::field("summary", neon_json::jstr(req_summary.as_str())));
+    request_fields.push(neon_json::field("brief_path", brief_path_json));
+    if recipe.len() > 0 {
+        request_fields.push(neon_json::field("recipe", neon_json::jstr(recipe.as_str())));
+    } else {
+        request_fields.push(neon_json::field("recipe", neon_json::Json::Null));
+    }
+    request_fields.push(neon_json::field("requested_profiles", json_list_or_empty(&neon_json::json_get(&route, "preferred"))));
+    let request_obj = drop_null_keys(&neon_json::Json::Obj(request_fields));
+
+    let mut primary_fields: Vec<neon_json::Field> = Vec::new();
+    primary_fields.push(neon_json::field("type", neon_json::json_get(&primary, "type")));
+    primary_fields.push(neon_json::field("path", neon_json::json_get(&primary, "path")));
+    primary_fields.push(neon_json::field("artifact_id", neon_json::json_get(&primary, "artifact_id")));
+    primary_fields.push(neon_json::field("content_hash", neon_json::json_get(&primary, "content_hash")));
+
+    let mut blocking: Vec<neon_json::Json> = Vec::new();
+    gi = 0;
+    while gi < gates_failed.len() {
+        blocking.push(neon_json::jstr(neon_json::as_str(&gates_failed[gi]).as_str()));
+        gi = gi + 1;
+    }
+    let mut promo_state = neon_json::as_str(&neon_json::json_get(&receipt, "promotion_state"));
+    if promo_state.len() == 0 || promo_state.as_str() == "null" {
+        promo_state = neon_json::as_str(&neon_json::json_get(&receipt, "status"));
+    }
+    if promo_state.len() == 0 || promo_state.as_str() == "null" {
+        promo_state = String::from("RAW_SIGNAL");
+    }
+    let mut promotion: Vec<neon_json::Field> = Vec::new();
+    promotion.push(neon_json::field("state", neon_json::jstr(promo_state.as_str())));
+    promotion.push(neon_json::field("blocking_gates", neon_json::Json::Arr(blocking)));
+    promotion.push(neon_json::field("open_blocking_requests", open_blocking));
+
+    let mut rec_auth = neon_json::as_str(&neon_json::json_get(&receipt, "authority"));
+    if rec_auth.len() == 0 || rec_auth.as_str() == "null" {
+        rec_auth = String::from("advisory_only");
+    }
+    let rec_exec = neon_json::as_bool_true(&neon_json::json_get(&receipt, "grants_execution"));
+    let mut receipt_meta: Vec<neon_json::Field> = Vec::new();
+    receipt_meta.push(neon_json::field("path", neon_json::jstr("run-receipt.json")));
+    receipt_meta.push(neon_json::field("status", neon_json::json_get(&receipt, "status")));
+    receipt_meta.push(neon_json::field("promotion_state", neon_json::json_get(&receipt, "promotion_state")));
+    receipt_meta.push(neon_json::field("authority", neon_json::jstr(rec_auth.as_str())));
+    receipt_meta.push(neon_json::field("grants_execution", neon_json::jbool(rec_exec)));
+    receipt_meta.push(neon_json::field("content_hash", neon_json::jstr(neon_lineage::sha256_file(receipt_path.as_str()).as_str())));
+
+    let mut generator: Vec<neon_json::Field> = Vec::new();
+    generator.push(neon_json::field("skill", neon_json::jstr("neon-genie")));
+    generator.push(neon_json::field("version", neon_json::jstr(skill_ver.as_str())));
+    generator.push(neon_json::field("tool", neon_json::jstr("scripts/build_envelope.py")));
+
+    let mut wayfinder: Vec<neon_json::Field> = Vec::new();
+    wayfinder.push(neon_json::field("ingest", neon_json::jstr("run-envelope.json")));
+    wayfinder.push(neon_json::field("product_intent_changes_require_neon_genie_review", neon_json::jbool(true)));
+    wayfinder.push(neon_json::field("handoff_path", wayfinder_path));
+    let wayfinder_obj = drop_null_keys(&neon_json::Json::Obj(wayfinder));
+
+    let artifacts_json = neon_json::Json::Arr(artifacts);
+    let mut env_fields: Vec<neon_json::Field> = Vec::new();
+    env_fields.push(neon_json::field("schema_id", neon_json::jstr("neon-genie/run-envelope")));
+    env_fields.push(neon_json::field("schema_version", neon_json::jstr("1.0.0")));
+    env_fields.push(neon_json::field("run_id", neon_json::jstr(rid.as_str())));
+    env_fields.push(neon_json::field("request_id", neon_json::jstr(req_id.as_str())));
+    env_fields.push(neon_json::field("skill", neon_json::jstr("neon-genie")));
+    env_fields.push(neon_json::field("skill_version", neon_json::jstr(skill_ver.as_str())));
+    env_fields.push(neon_json::field("stage", neon_json::jstr(stage.as_str())));
+    env_fields.push(neon_json::field("created_at", neon_json::jstr(neon_lineage::utc_now().as_str())));
+    env_fields.push(neon_json::field("authority", neon_json::jstr("advisory_only")));
+    env_fields.push(neon_json::field("grants_execution", neon_json::jbool(false)));
+    env_fields.push(neon_json::field("request", request_obj));
+    env_fields.push(neon_json::field("resolved_profiles", str_arr(&profiles)));
+    env_fields.push(neon_json::field("selected_profiles", str_arr(&profiles)));
+    env_fields.push(neon_json::field("mode_status", neon_json::Json::Obj(modes)));
+    env_fields.push(neon_json::field("primary_artifact", neon_json::Json::Obj(primary_fields)));
+    env_fields.push(neon_json::field("artifacts", neon_json::clone_json(&artifacts_json)));
+    env_fields.push(neon_json::field("outputs", artifacts_json));
+    env_fields.push(neon_json::field("data_requests", data_requests));
+    env_fields.push(neon_json::field("gate_results", neon_json::Json::Arr(gate_results)));
+    env_fields.push(neon_json::field("promotion", neon_json::Json::Obj(promotion)));
+    env_fields.push(neon_json::field("receipt", neon_json::Json::Obj(receipt_meta)));
+    env_fields.push(neon_json::field("receipt_path", neon_json::jstr("run-receipt.json")));
+    env_fields.push(neon_json::field("generator", neon_json::Json::Obj(generator)));
+    env_fields.push(neon_json::field("wayfinder", wayfinder_obj));
+    env_fields.push(neon_json::field("canonical_sources", json_list_or_empty(&neon_json::json_get(&receipt, "canonical_sources"))));
+    env_fields.push(neon_json::field("assumptions", json_list_or_empty(&neon_json::json_get(&receipt, "assumptions"))));
+    let pfields = neon_privacy::privacy_receipt_fields(&privacy);
+    let mut pfi: usize = 0;
+    while pfi < pfields.len() {
+        if pfields[pfi].k.as_str() == "external_actions" {
+            env_fields.push(neon_json::field("external_actions", neon_privacy::enumerate_external_actions(&privacy)));
+        } else {
+            env_fields.push(neon_json::field(pfields[pfi].k.as_str(), neon_json::clone_json(&pfields[pfi].v)));
+        }
+        pfi = pfi + 1;
+    }
+
+    let envelope_body = neon_json::Json::Obj(env_fields);
+    let secret_blob = neon_json::dumps_sorted_spaced(&envelope_body);
+    if neon_privacy::has_block_secret(secret_blob.as_str()) {
+        eprintln("FAIL: NG-PRIVACY-060: raw secret-like material must not appear in run-envelope");
+        process_exit(1);
+    }
+    let content_hash = neon_lineage::sha256_json(&envelope_body);
+    let mut final_fields = neon_json::obj_fields(&envelope_body);
+    final_fields.push(neon_json::field("content_hash", neon_json::jstr(content_hash.as_str())));
+    let envelope = neon_json::Json::Obj(final_fields);
+
+    let env_path = neon_fs::join2(out_dir.as_str(), "run-envelope.json");
+    let mut text = neon_json::dumps_indent2(&envelope);
+    text.push_str("\n");
+    neon_fs::write_text(env_path.as_str(), text.as_str());
+    print("PASS: wrote ");
+    println(env_path.as_str());
+    print("  run_id: ");
+    println(rid.as_str());
+    print("  primary: ");
+    let pa = neon_json::json_get(&envelope, "primary_artifact");
+    print(neon_json::as_str(&neon_json::json_get(&pa, "type")).as_str());
+    print(" → ");
+    println(neon_json::as_str(&neon_json::json_get(&pa, "path")).as_str());
+
+    if has_flag("--validate") {
+        let py = neon_fs::python_exe();
+        let script = neon_fs::join2(neon_fs::join2(root.as_str(), "scripts").as_str(), "validate_packet.py");
+        let cmd = neon_str::cat4(
+            neon_str::shell_quote(py.as_str()).as_str(),
+            " ",
+            neon_str::shell_quote(script.as_str()).as_str(),
+            neon_str::cat4(" --packet ", neon_str::shell_quote(env_path.as_str()).as_str(), " --type envelope", "").as_str(),
+        );
+        let code = system(cmd.as_str());
+        if code != 0 { process_exit(code); }
+        println("PASS: envelope validates");
+    }
+    if has_flag("--stdout") {
+        println(neon_json::dumps_indent2(&envelope).as_str());
+    }
+}

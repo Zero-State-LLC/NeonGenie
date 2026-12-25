@@ -1,0 +1,862 @@
+// Port of packet_compose.scan_input_notes and helpers.
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+mod neon_re;
+mod neon_num;
+mod packet_ext;
+
+fn finding(kind: &str, summary: &str, evidence: &str, source: &str) -> neon_json::Json {
+    let mut fields: Vec<neon_json::Field> = Vec::new();
+    fields.push(neon_json::field("kind", neon_json::jstr(kind)));
+    fields.push(neon_json::field("summary", neon_json::jstr(summary)));
+    fields.push(neon_json::field("claim_label", neon_json::jstr("OBSERVED")));
+    fields.push(neon_json::field("evidence", neon_json::jstr(neon_str::trim(evidence).as_str())));
+    fields.push(neon_json::field("source", neon_json::jstr(source)));
+    neon_json::Json::Obj(fields)
+}
+
+fn finding_re(kind: &str, summary: &str, evidence: &str, source: &str, recompute: neon_json::Json) -> neon_json::Json {
+    let mut fields = neon_json::obj_fields(&finding(kind, summary, evidence, source));
+    fields.push(neon_json::field("recompute", recompute));
+    neon_json::Json::Obj(fields)
+}
+
+fn jset(obj: neon_json::Json, key: &str, val: neon_json::Json) -> neon_json::Json {
+    let mut fields = neon_json::obj_fields(&obj);
+    let n = fields.len();
+    let mut i: usize = 0;
+    let mut found = false;
+    while i < n {
+        if fields[i].k.as_str() == key {
+            fields[i] = neon_json::field(key, neon_json::clone_json(&val));
+            found = true;
+            break;
+        }
+        i = i + 1;
+    }
+    if !found {
+        fields.push(neon_json::field(key, val));
+    }
+    neon_json::Json::Obj(fields)
+}
+
+fn jstr_of(obj: &neon_json::Json, key: &str) -> String {
+    neon_json::as_str(&neon_json::json_get(obj, key))
+}
+
+fn sentences(text: &str) -> Vec<String> {
+    let p = neon_re::compile("(?<=[.])\\s+|\\n+", false, false);
+    let ms = neon_re::finditer(&p, text);
+    let mut out: Vec<String> = Vec::new();
+    let mut last: usize = 0;
+    let n = ms.len();
+    let mut i: usize = 0;
+    while i < n {
+        let part = neon_str::trim(neon_str::substr(text, last, ms[i].start).as_str());
+        if part.len() > 0 {
+            out.push(part);
+        }
+        last = ms[i].end;
+        i = i + 1;
+    }
+    let tail = neon_str::trim(neon_str::substr(text, last, text.len()).as_str());
+    if tail.len() > 0 {
+        out.push(tail);
+    }
+    out
+}
+
+fn tokens(text: &str) -> Vec<String> {
+    let lower = neon_str::lower_ascii(text);
+    let p = neon_re::compile("[a-z0-9]+", false, false);
+    let ms = neon_re::finditer(&p, lower.as_str());
+    let mut out: Vec<String> = Vec::new();
+    let n = ms.len();
+    let mut i: usize = 0;
+    while i < n {
+        let tok = neon_re::group(&ms[i], 0);
+        if tok.len() > 2 && !is_stop(tok.as_str()) && !contains_str(&out, tok.as_str()) {
+            out.push(tok);
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn is_stop(tok: &str) -> bool {
+    tok == "the" || tok == "and" || tok == "of" || tok == "to" || tok == "for"
+        || tok == "or" || tok == "is" || tok == "are" || tok == "was" || tok == "were"
+        || tok == "with" || tok == "that" || tok == "this" || tok == "stays" || tok == "stay"
+        || tok == "into" || tok == "from" || tok == "by" || tok == "on" || tok == "as"
+        || tok == "at" || tok == "be" || tok == "it" || tok == "its"
+}
+
+fn contains_str(v: &Vec<String>, item: &str) -> bool {
+    let n = v.len();
+    let mut i: usize = 0;
+    while i < n {
+        if v[i].as_str() == item {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn contains_f(v: &Vec<f64>, item: f64) -> bool {
+    let n = v.len();
+    let mut i: usize = 0;
+    while i < n {
+        if neon_num::close(v[i], item) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn magnitudes(text: &str) -> Vec<f64> {
+    let p = neon_re::compile("(?<![A-Za-z0-9_])\\$?(?P<num>\\d[\\d,]*(?:\\.\\d+)?)(?:\\s*(?P<suffix>k|m|b|thousand|million|billion))?\\b", true, false);
+    let ms = neon_re::finditer(&p, text);
+    let mut out: Vec<f64> = Vec::new();
+    let n = ms.len();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(neon_num::scaled(neon_re::group(&ms[i], 1).as_str(), neon_re::group(&ms[i], 2).as_str()));
+        i = i + 1;
+    }
+    out
+}
+
+fn reviewed_path(root: &str) -> String {
+    let a = neon_fs::join2(root, "evals/fixtures/v329/reviewed-lines.json");
+    if neon_fs::is_file(a.as_str()) {
+        return a;
+    }
+    neon_fs::join2(root, "examples/evals/fixtures/v329/reviewed-lines.json")
+}
+
+fn reviewed_note_lines(root: &str, text: &str) -> Vec<neon_json::Json> {
+    let mut found: Vec<neon_json::Json> = Vec::new();
+    if text.len() == 0 {
+        return found;
+    }
+    let path = reviewed_path(root);
+    if !neon_fs::is_file(path.as_str()) {
+        return found;
+    }
+    let payload = neon_json::parse(neon_fs::read_text(path.as_str()).as_str());
+    let lines = neon_json::arr_items(&neon_json::json_get(&payload, "lines"));
+    let n = lines.len();
+    let mut i: usize = 0;
+    while i < n {
+        if !neon_json::is_obj(&lines[i]) {
+            i = i + 1;
+            continue;
+        }
+        let needles = neon_json::arr_items(&neon_json::json_get(&lines[i], "needles"));
+        if needles.len() == 0 {
+            i = i + 1;
+            continue;
+        }
+        let mut all = true;
+        let m = needles.len();
+        let mut j: usize = 0;
+        while j < m {
+            let needle = neon_json::as_str(&needles[j]);
+            if !text.contains(needle.as_str()) {
+                all = false;
+                break;
+            }
+            j = j + 1;
+        }
+        if all {
+            let mut row = finding(
+                jstr_of(&lines[i], "kind").as_str(),
+                jstr_of(&lines[i], "summary").as_str(),
+                jstr_of(&lines[i], "evidence").as_str(),
+                "v329",
+            );
+            if jstr_of(&lines[i], "kind").len() == 0 {
+                row = finding("contradiction", jstr_of(&lines[i], "summary").as_str(), jstr_of(&lines[i], "evidence").as_str(), "v329");
+            }
+            let mut label = jstr_of(&lines[i], "claim_label");
+            if label.len() == 0 {
+                label = String::from("INFERRED");
+            }
+            if label.as_str() != "OBSERVED" && label.as_str() != "INFERRED" && label.as_str() != "SPECULATIVE" && label.as_str() != "NOT_COMPUTABLE" {
+                label = String::from("INFERRED");
+            }
+            row = jset(row, "claim_label", neon_json::jstr(label.as_str()));
+            found.push(row);
+        }
+        i = i + 1;
+    }
+    found
+}
+
+fn scan_equalities(text: &str) -> Vec<neon_json::Json> {
+    let p = neon_re::compile("(?P<a>\\d[\\d,]*(?:\\.\\d+)?)(?:\\s*(?P<asuf>k|m|b))?\\s*(?:seats?)?\\s*(?:×|x|\\*)\\s*\\$?(?P<b>\\d[\\d,]*(?:\\.\\d+)?)(?:\\s*(?P<bsuf>k|m|b))?\\s*=\\s*\\$?(?P<c>\\d[\\d,]*(?:\\.\\d+)?)(?:\\s*(?P<csuf>k|m|b))?", true, false);
+    let ms = neon_re::finditer(&p, text);
+    let mut found: Vec<neon_json::Json> = Vec::new();
+    let n = ms.len();
+    let mut i: usize = 0;
+    while i < n {
+        let left_a = neon_num::scaled(neon_re::group(&ms[i], 1).as_str(), neon_re::group(&ms[i], 2).as_str());
+        let left_b = neon_num::scaled(neon_re::group(&ms[i], 3).as_str(), neon_re::group(&ms[i], 4).as_str());
+        let left = left_a * left_b;
+        let stated = neon_num::scaled(neon_re::group(&ms[i], 5).as_str(), neon_re::group(&ms[i], 6).as_str());
+        if !neon_num::close(left, stated) {
+            let summary = neon_str::cat4("Stated product ", neon_re::group(&ms[i], 0).as_str(), " does not equal ", neon_str::cat2(neon_num::fmt_g(left).as_str(), ".").as_str());
+            found.push(finding("arithmetic_error", summary.as_str(), neon_re::group(&ms[i], 0).as_str(), "scanner"));
+        }
+        i = i + 1;
+    }
+    found
+}
+
+fn word_seats(token: &str) -> i32 {
+    let t = neon_str::lower_ascii(token);
+    if t.as_str() == "one" { 1 }
+    else if t.as_str() == "two" { 2 }
+    else if t.as_str() == "three" { 3 }
+    else if t.as_str() == "four" { 4 }
+    else if neon_num::is_digit_str(t.as_str()) { neon_num::parse_int(t.as_str()) }
+    else { -1 }
+}
+
+fn scan_seat_sentences(text: &str) -> Vec<neon_json::Json> {
+    let p = neon_re::compile("N\\s*=\\s*(?P<n>\\d+)[^.\n]{0,80}?(?P<seats>one|two|three|four|\\d+)\\s+seats?\\b", true, false);
+    let ms = neon_re::finditer(&p, text);
+    let mut ns: Vec<i32> = Vec::new();
+    let mut seats: Vec<i32> = Vec::new();
+    let mut quotes: Vec<String> = Vec::new();
+    let n = ms.len();
+    let mut i: usize = 0;
+    while i < n {
+        let s = word_seats(neon_re::group(&ms[i], 2).as_str());
+        if s >= 0 {
+            ns.push(neon_num::parse_int(neon_re::group(&ms[i], 1).as_str()));
+            seats.push(s);
+            quotes.push(neon_str::trim(neon_re::group(&ms[i], 0).as_str()));
+        }
+        i = i + 1;
+    }
+    let mut uniq: Vec<i32> = Vec::new();
+    i = 0;
+    while i < seats.len() {
+        let mut seen = false;
+        let mut j: usize = 0;
+        while j < uniq.len() {
+            if uniq[j] == seats[i] { seen = true; }
+            j = j + 1;
+        }
+        if !seen { uniq.push(seats[i]); }
+        i = i + 1;
+    }
+    let mut found: Vec<neon_json::Json> = Vec::new();
+    if uniq.len() < 2 {
+        return found;
+    }
+    let mut bits = String::new();
+    let mut evidence = String::new();
+    i = 0;
+    while i < ns.len() {
+        if i > 0 {
+            bits.push_str(", ");
+            evidence.push_str(" ");
+        }
+        bits.push_str("N=");
+        bits.push_str(int_to_string(ns[i]));
+        bits.push_str(" counts ");
+        bits.push_str(int_to_string(seats[i]));
+        evidence.push_str(quotes[i].as_str());
+        i = i + 1;
+    }
+    let summary = neon_str::cat3("Input notes mix seat assumptions (", bits.as_str(), ").");
+    found.push(finding("inconsistent_figure", summary.as_str(), evidence.as_str(), "scanner"));
+    found
+}
+
+fn cells(line: &str) -> Vec<String> {
+    let t = neon_str::trim(line);
+    let mut s = t;
+    if s.len() > 0 && s.as_str()[0] == '|' {
+        s = neon_str::slice_from(s.as_str(), 1);
+    }
+    if s.len() > 0 && s.as_str()[s.len() - 1] == '|' {
+        s = neon_str::substr(s.as_str(), 0, s.len() - 1);
+    }
+    let parts = neon_str::split_char(s.as_str(), '|');
+    let mut out: Vec<String> = Vec::new();
+    let n = parts.len();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(neon_str::trim(parts[i].as_str()));
+        i = i + 1;
+    }
+    out
+}
+
+fn header_token(header: &str) -> String {
+    let lower = neon_str::lower_ascii(header);
+    let p = neon_re::compile("[^a-z0-9]+", false, false);
+    let subbed = neon_re::sub("[^a-z0-9]+", "_", lower.as_str(), false);
+    let mut s = subbed;
+    while s.len() > 0 && s.as_str()[0] == '_' {
+        s = neon_str::slice_from(s.as_str(), 1);
+    }
+    while s.len() > 0 && s.as_str()[s.len() - 1] == '_' {
+        s = neon_str::substr(s.as_str(), 0, s.len() - 1);
+    }
+    s
+}
+
+fn header_index(headers: &Vec<String>, a: &str, b: &str) -> i32 {
+    let n = headers.len();
+    let mut i: usize = 0;
+    while i < n {
+        let tok = header_token(headers[i].as_str());
+        if tok.as_str() == a || (b.len() > 0 && tok.as_str() == b) {
+            return i as i32;
+        }
+        i = i + 1;
+    }
+    -1
+}
+
+fn scan_tables(text: &str) -> Vec<neon_json::Json> {
+    let lines = neon_str::split_lines(text);
+    let mut found: Vec<neon_json::Json> = Vec::new();
+    let mut index: usize = 0;
+    while index + 1 < lines.len() {
+        let header = lines[index].as_str();
+        let separator = lines[index + 1].as_str();
+        if !header.contains("|") || !neon_re::search_str("-{3,}", separator, false) {
+            index = index + 1;
+            continue;
+        }
+        let headers = cells(header);
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        index = index + 2;
+        while index < lines.len() && lines[index].as_str().contains("|") {
+            rows.push(cells(lines[index].as_str()));
+            index = index + 1;
+        }
+        let seats_i = header_index(&headers, "seats", "seat");
+        let rate_i = header_index(&headers, "per_seat", "rate");
+        let floor_i = header_index(&headers, "stated_floor", "floor");
+        let tenants_i = header_index(&headers, "tenants", "n");
+        if seats_i < 0 || rate_i < 0 || floor_i < 0 {
+            continue;
+        }
+        let mut mismatches: Vec<String> = Vec::new();
+        let mut ratios: Vec<f64> = Vec::new();
+        let mut r: usize = 0;
+        while r < rows.len() {
+            let row = &rows[r];
+            let need = seats_i;
+            let mut mx = seats_i;
+            if rate_i > mx { mx = rate_i; }
+            if floor_i > mx { mx = floor_i; }
+            if mx >= row.len() as i32 {
+                r = r + 1;
+                continue;
+            }
+            let seats = neon_num::parse_num(row[seats_i as usize].as_str());
+            let rate = neon_num::parse_num(row[rate_i as usize].as_str());
+            let stated = neon_num::parse_num(row[floor_i as usize].as_str());
+            if tenants_i >= 0 && tenants_i < row.len() as i32 {
+                let tenants = neon_num::parse_num(row[tenants_i as usize].as_str());
+                if tenants != 0.0 {
+                    ratios.push(seats / tenants);
+                }
+            }
+            if !neon_num::close(seats * rate, stated) {
+                mismatches.push(neon_str::join_str(row, " | "));
+            }
+            r = r + 1;
+        }
+        let mut uniq: Vec<f64> = Vec::new();
+        r = 0;
+        while r < ratios.len() {
+            let v = neon_num::round_n(ratios[r], 5);
+            let mut seen = false;
+            let mut k: usize = 0;
+            while k < uniq.len() {
+                if uniq[k] == v { seen = true; }
+                k = k + 1;
+            }
+            if !seen { uniq.push(v); }
+            r = r + 1;
+        }
+        if uniq.len() > 1 {
+            let mut ev = String::new();
+            r = 0;
+            while r < rows.len() {
+                if r > 0 { ev.push_str(" "); }
+                ev.push_str(neon_str::join_str(&rows[r], " | ").as_str());
+                r = r + 1;
+            }
+            found.push(finding("inconsistent_figure", "Seat count per tenant is not constant across table rows.", ev.as_str(), "scanner"));
+        }
+        if mismatches.len() > 0 {
+            found.push(finding("arithmetic_error", "Stated floor does not equal seats times per-seat for one or more table rows.", neon_str::join_str(&mismatches, " ").as_str(), "scanner"));
+        }
+    }
+    found
+}
+
+fn scan_option_locks(text: &str) -> Vec<neon_json::Json> {
+    let mut letters: Vec<String> = Vec::new();
+    let mut quotes: Vec<String> = Vec::new();
+    let p1 = neon_re::compile("option\\s+([A-Z])\\b[^.\\n]{0,80}?\\b(locked|selected|chosen)\\b", true, false);
+    let ms1 = neon_re::finditer(&p1, text);
+    let mut i: usize = 0;
+    while i < ms1.len() {
+        letters.push(neon_str::upper_ascii(neon_re::group(&ms1[i], 1).as_str()));
+        quotes.push(neon_str::trim(neon_re::group(&ms1[i], 0).as_str()));
+        i = i + 1;
+    }
+    let p2 = neon_re::compile("\\b(locked|selected|chosen)\\b[^.\\n]{0,60}?\\boption\\s+(?:is\\s+)?([A-Z])\\b", true, false);
+    let ms2 = neon_re::finditer(&p2, text);
+    i = 0;
+    while i < ms2.len() {
+        letters.push(neon_str::upper_ascii(neon_re::group(&ms2[i], 2).as_str()));
+        quotes.push(neon_str::trim(neon_re::group(&ms2[i], 0).as_str()));
+        i = i + 1;
+    }
+    let mut uniq: Vec<String> = Vec::new();
+    i = 0;
+    while i < letters.len() {
+        if !contains_str(&uniq, letters[i].as_str()) {
+            uniq.push(String::from(letters[i].as_str()));
+        }
+        i = i + 1;
+    }
+    neon_fs::sort_strings(&mut uniq);
+    let mut found: Vec<neon_json::Json> = Vec::new();
+    if uniq.len() > 1 {
+        let joined = neon_str::join_str(&uniq, " and ");
+        let summary = neon_str::cat3("Input notes lock both Option ", joined.as_str(), ".");
+        found.push(finding("contradiction", summary.as_str(), neon_str::join_str(&quotes, " ").as_str(), "reviewed"));
+    }
+    let p3 = neon_re::compile("\\boption\\s+([A-Z])\\b[^.\\n]{0,40}?\\b(?:recommended|default)\\b|\\b(?:recommended|default)\\b[^.\\n]{0,40}?\\boption\\s+([A-Z])\\b", true, false);
+    let ms3 = neon_re::finditer(&p3, text);
+    i = 0;
+    while i < ms3.len() {
+        let mut letter = neon_re::group_or(&ms3[i], 1, 2);
+        letter = neon_str::upper_ascii(letter.as_str());
+        if letter.len() > 0 && uniq.len() > 0 && !contains_str(&uniq, letter.as_str()) {
+            let locked_name = neon_str::join_str(&uniq, " and ");
+            let summary = neon_str::cat4("Option ", locked_name.as_str(), " is locked and Option ", neon_str::cat2(letter.as_str(), " is still recommended.").as_str());
+            found.push(finding("contradiction", summary.as_str(), neon_str::trim(neon_re::group(&ms3[i], 0).as_str()).as_str(), "reviewed"));
+        }
+        i = i + 1;
+    }
+    let p4 = neon_re::compile("rationale for locked\\s+([A-Z])\\b[^.\\n]{0,80}?describes\\s+([A-Z])(?:'s)?\\b", true, false);
+    let ms4 = neon_re::finditer(&p4, text);
+    i = 0;
+    while i < ms4.len() {
+        let left = neon_str::upper_ascii(neon_re::group(&ms4[i], 1).as_str());
+        let right = neon_str::upper_ascii(neon_re::group(&ms4[i], 2).as_str());
+        if left.as_str() != right.as_str() {
+            let summary = neon_str::cat4("The rationale for locked ", left.as_str(), " describes ", neon_str::cat2(right.as_str(), ".").as_str());
+            found.push(finding("contradiction", summary.as_str(), neon_str::trim(neon_re::group(&ms4[i], 0).as_str()).as_str(), "reviewed"));
+        }
+        i = i + 1;
+    }
+    found
+}
+
+fn scan_period_mismatch(text: &str) -> Vec<neon_json::Json> {
+    let mut found: Vec<neon_json::Json> = Vec::new();
+    let monthly = neon_re::findall_group1("\\$(\\d+(?:\\.\\d+)?)\\s*/\\s*sf\\s*/\\s*mo", text, true);
+    let yearly = neon_re::findall_group1("\\$(\\d+(?:\\.\\d+)?)\\s*(?:/\\s*sf\\s*/\\s*(?:yr|year)|per\\s+sf\\s+per\\s+year)", text, true);
+    let mut i: usize = 0;
+    while i < monthly.len() {
+        let month = neon_num::parse_num(monthly[i].as_str());
+        let implied = month * 12.0;
+        let mut j: usize = 0;
+        while j < yearly.len() {
+            let year = neon_num::parse_num(yearly[j].as_str());
+            if !neon_num::close(implied, year) {
+                let summary = neon_str::cat4(
+                    neon_str::cat3("$", neon_num::fmt_g(month).as_str(), "/sf/mo implies $").as_str(),
+                    neon_num::fmt_g(implied).as_str(),
+                    "/sf/yr, not $",
+                    neon_str::cat2(neon_num::fmt_g(year).as_str(), "/sf/yr.").as_str(),
+                );
+                let evidence = neon_str::cat4("$", neon_num::fmt_g(month).as_str(), "/sf/mo vs $", neon_str::cat2(neon_num::fmt_g(year).as_str(), "/sf/yr").as_str());
+                found.push(finding("inconsistent_figure", summary.as_str(), evidence.as_str(), "reviewed"));
+                return found;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    let month_amounts = neon_re::findall_group1("\\$?(\\d+(?:\\.\\d+)?)\\s+(?:monthly|per month|a month)\\b", text, true);
+    let year_amounts = neon_re::findall_group1("\\$?(\\d+(?:\\.\\d+)?)\\s+(?:yearly|per year|a year)\\b", text, true);
+    i = 0;
+    while i < month_amounts.len() {
+        let month = neon_num::parse_num(month_amounts[i].as_str());
+        let implied = month * 12.0;
+        let mut j: usize = 0;
+        while j < year_amounts.len() {
+            let year = neon_num::parse_num(year_amounts[j].as_str());
+            if !neon_num::close(implied, year) {
+                let summary = neon_str::cat4(
+                    neon_str::cat3("$", neon_num::fmt_g(month).as_str(), " monthly implies $").as_str(),
+                    neon_num::fmt_g(implied).as_str(),
+                    " yearly, not $",
+                    neon_str::cat2(neon_num::fmt_g(year).as_str(), " yearly.").as_str(),
+                );
+                let evidence = neon_str::cat4("$", neon_num::fmt_g(month).as_str(), " monthly vs $", neon_str::cat2(neon_num::fmt_g(year).as_str(), " yearly").as_str());
+                found.push(finding("inconsistent_figure", summary.as_str(), evidence.as_str(), "reviewed"));
+                return found;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    found
+}
+
+fn qty_label(label: &str) -> bool {
+    neon_re::search_str("\\b(price|floor|users|deposit|fee|cost|rate|rent|seats|tokens|count)\\b", label, true)
+}
+
+fn scan_repeated_labels(text: &str) -> Vec<neon_json::Json> {
+    let p = neon_re::compile("(?P<label>[a-z][a-z]+(?:\\s+[a-z][a-z]+){0,4})\\s*[:=]\\s*\\$?(?P<num>\\d[\\d,]*(?:\\.\\d+)?)(?:\\s*(?P<suffix>k|m|b|thousand|million|billion))?", true, false);
+    let ms = neon_re::finditer(&p, text);
+    let mut labels: Vec<String> = Vec::new();
+    let mut amounts: Vec<Vec<f64>> = Vec::new();
+    let mut quotes: Vec<Vec<String>> = Vec::new();
+    let mut i: usize = 0;
+    while i < ms.len() {
+        let label = neon_num::collapse_ws(neon_str::lower_ascii(neon_re::group(&ms[i], 1).as_str()).as_str());
+        if !qty_label(label.as_str()) {
+            i = i + 1;
+            continue;
+        }
+        let amount = neon_num::scaled(neon_re::group(&ms[i], 2).as_str(), neon_re::group(&ms[i], 3).as_str());
+        let mut idx: i32 = -1;
+        let mut k: usize = 0;
+        while k < labels.len() {
+            if labels[k].as_str() == label.as_str() { idx = k as i32; }
+            k = k + 1;
+        }
+        if idx < 0 {
+            labels.push(label);
+            let mut a: Vec<f64> = Vec::new();
+            a.push(amount);
+            amounts.push(a);
+            let mut q: Vec<String> = Vec::new();
+            q.push(neon_re::group(&ms[i], 0));
+            quotes.push(q);
+        } else {
+            amounts[idx as usize].push(amount);
+            quotes[idx as usize].push(neon_re::group(&ms[i], 0));
+        }
+        i = i + 1;
+    }
+    let mut found: Vec<neon_json::Json> = Vec::new();
+    i = 0;
+    while i < labels.len() {
+        let mut uniq: Vec<f64> = Vec::new();
+        let mut j: usize = 0;
+        while j < amounts[i].len() {
+            if !contains_f(&uniq, amounts[i][j]) {
+                uniq.push(amounts[i][j]);
+            }
+            j = j + 1;
+        }
+        if uniq.len() >= 2 {
+            let summary = neon_str::cat3("Input notes give more than one value for ", labels[i].as_str(), ".");
+            found.push(finding("inconsistent_figure", summary.as_str(), neon_str::join_str(&quotes[i], " ").as_str(), "scanner"));
+        }
+        i = i + 1;
+    }
+    found
+}
+
+fn scan_input_notes(root: &str, notes: &str) -> neon_json::Json {
+    let mut rows_in: Vec<neon_json::Json> = reviewed_note_lines(root, notes);
+    rows_in = extend_tag(rows_in, scan_option_locks(notes), "reviewed");
+    rows_in = extend_tag(rows_in, scan_option_overlap(notes), "reviewed");
+    rows_in = extend_tag(rows_in, scan_option_polarity(notes), "reviewed");
+    rows_in = extend_tag(rows_in, scan_period_mismatch(notes), "reviewed");
+    rows_in = extend_tag(rows_in, scan_directive_clash(notes), "reviewed");
+    rows_in = extend_tag(rows_in, scan_label_clash(notes), "reviewed");
+    rows_in = extend_tag(rows_in, scan_label_scope(notes), "reviewed");
+    rows_in = extend_tag(rows_in, scan_verification_clash(notes), "reviewed");
+    rows_in = extend_tag(rows_in, scan_doubled_unused(notes), "reviewed");
+    rows_in = extend_tag(rows_in, scan_money_tables(notes), "reviewed");
+    rows_in = extend_tag(rows_in, scan_equalities(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_sums(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_percent_of(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_unit_totals(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_fee_totals(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_seat_sentences(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_included_at_n(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_per_unit_floors(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_tables(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_count_series(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_price_below_floor(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_credit_periods(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_repeated_labels(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_count_clash(notes), "scanner");
+    rows_in = extend_tag(rows_in, scan_date_order(notes), "scanner");
+
+    let mut kept_main: Vec<neon_json::Json> = Vec::new();
+    let mut kept_unverified: Vec<neon_json::Json> = Vec::new();
+    let mut i: usize = 0;
+    while i < rows_in.len() {
+        let decision = classify_finding(notes, &rows_in[i]);
+        if decision.as_str() == "drop" {
+            i = i + 1;
+            continue;
+        }
+        if decision.as_str() == "unverified" {
+            kept_unverified.push(neon_json::clone_json(&rows_in[i]));
+        } else {
+            kept_main.push(neon_json::clone_json(&rows_in[i]));
+        }
+        i = i + 1;
+    }
+    kept_main = drop_restated(&dedupe_ready(kept_main));
+    kept_main = dedupe_main(kept_main);
+    let mut findings: Vec<neon_json::Json> = Vec::new();
+    i = 0;
+    while i < kept_main.len() {
+        let mut row = public_finding(&kept_main[i]);
+        let id = neon_str::cat2("in-", int_to_string((i as i32) + 1));
+        row = jset(row, "finding_id", neon_json::jstr(id.as_str()));
+        findings.push(row);
+        i = i + 1;
+    }
+    let mut notes_out: Vec<neon_json::Json> = Vec::new();
+    i = 0;
+    while i < kept_unverified.len() {
+        let mut row = as_unverified(&kept_unverified[i]);
+        let id = neon_str::cat2("un-", int_to_string((i as i32) + 1));
+        row = jset(row, "note_id", neon_json::jstr(id.as_str()));
+        notes_out.push(row);
+        i = i + 1;
+    }
+    let mut fields: Vec<neon_json::Field> = Vec::new();
+    fields.push(neon_json::field("checked", neon_json::jbool(true)));
+    fields.push(neon_json::field("findings", neon_json::Json::Arr(findings)));
+    fields.push(neon_json::field("unverified_notes", neon_json::Json::Arr(notes_out)));
+    neon_json::Json::Obj(fields)
+}
+
+fn extend_tag(dst: Vec<neon_json::Json>, src: Vec<neon_json::Json>, source: &str) -> Vec<neon_json::Json> {
+    let mut out = dst;
+    let n = src.len();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(jset(neon_json::clone_json(&src[i]), "source", neon_json::jstr(source)));
+        i = i + 1;
+    }
+    out
+}
+
+fn public_finding(row: &neon_json::Json) -> neon_json::Json {
+    let fields = neon_json::obj_fields(row);
+    let mut out: Vec<neon_json::Field> = Vec::new();
+    let n = fields.len();
+    let mut i: usize = 0;
+    while i < n {
+        if fields[i].k.as_str() != "recompute" && fields[i].k.as_str() != "quantity" {
+            out.push(neon_json::field(fields[i].k.as_str(), neon_json::clone_json(&fields[i].v)));
+        }
+        i = i + 1;
+    }
+    neon_json::Json::Obj(out)
+}
+
+fn as_unverified(row: &neon_json::Json) -> neon_json::Json {
+    let mut summary = neon_str::trim(jstr_of(row, "summary").as_str());
+    if !summary.as_str().starts_with("Unverified scanner note") {
+        summary = neon_str::cat2("Unverified scanner note: not stated as fact. ", summary.as_str());
+    }
+    let mut kind = jstr_of(row, "kind");
+    if kind.as_str() != "contradiction" && kind.as_str() != "arithmetic_error" && kind.as_str() != "inconsistent_figure" {
+        kind = String::from("inconsistent_figure");
+    }
+    let mut fields: Vec<neon_json::Field> = Vec::new();
+    fields.push(neon_json::field("kind", neon_json::jstr(kind.as_str())));
+    fields.push(neon_json::field("summary", neon_json::jstr(summary.as_str())));
+    fields.push(neon_json::field("claim_label", neon_json::jstr("NOT_COMPUTABLE")));
+    fields.push(neon_json::field("status", neon_json::jstr("unverified")));
+    fields.push(neon_json::field("source", neon_json::jstr("scanner")));
+    fields.push(neon_json::field("evidence", neon_json::jstr(neon_str::trim(jstr_of(row, "evidence").as_str()).as_str())));
+    neon_json::Json::Obj(fields)
+}
+
+fn dedupe_ready(rows: Vec<neon_json::Json>) -> Vec<neon_json::Json> {
+    rows
+}
+
+// Remaining scanners are declared below; stubs keep the first compile small
+// and are replaced as the port is filled in.
+fn scan_option_overlap(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_option_overlap(text) }
+fn scan_option_polarity(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_option_polarity(text) }
+fn scan_directive_clash(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_directive_clash(text) }
+fn scan_label_clash(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_label_clash(text) }
+fn scan_label_scope(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_label_scope(text) }
+fn scan_verification_clash(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_verification_clash(text) }
+fn scan_doubled_unused(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_doubled_unused(text) }
+fn scan_money_tables(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_money_tables(text) }
+fn scan_sums(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_sums(text) }
+fn scan_percent_of(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_percent_of(text) }
+fn scan_unit_totals(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_unit_totals(text) }
+fn scan_fee_totals(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_fee_totals(text) }
+fn scan_included_at_n(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_included_at_n(text) }
+fn scan_per_unit_floors(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_per_unit_floors(text) }
+fn scan_count_series(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_count_series(text) }
+fn scan_price_below_floor(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_price_below_floor(text) }
+fn scan_credit_periods(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_credit_periods(text) }
+fn scan_count_clash(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_count_clash(text) }
+fn scan_date_order(text: &str) -> Vec<neon_json::Json> { packet_ext::scan_date_order(text) }
+
+fn stub_scan(text: &str) -> Vec<neon_json::Json> {
+    let _ = text;
+    Vec::new()
+}
+
+fn classify_finding(text: &str, finding: &neon_json::Json) -> String {
+    let rec = neon_json::json_get(finding, "recompute");
+    if neon_json::is_obj(&rec) {
+        if neon_json::as_bool_true(&neon_json::json_get(&rec, "confirmed")) && neon_json::as_bool_true(&neon_json::json_get(&rec, "unambiguous")) {
+            return String::from("main");
+        }
+        if neon_json::is_false(&neon_json::json_get(&rec, "confirmed")) {
+            return String::from("drop");
+        }
+        return String::from("unverified");
+    }
+    let summary = jstr_of(finding, "summary");
+    let kind = jstr_of(finding, "kind");
+    if kind.as_str() == "contradiction" {
+        return String::from("main");
+    }
+    let floor = neon_re::search(&neon_re::compile("List price ([\\d.]+) is below the count-(\\d+) floor ([\\d.]+)", false, false), summary.as_str());
+    if floor.ok {
+        let price = neon_num::parse_num(neon_re::group(&floor, 1).as_str());
+        let stated_floor = neon_num::parse_num(neon_re::group(&floor, 3).as_str());
+        if price + 0.01 < stated_floor {
+            return String::from("main");
+        }
+        return String::from("drop");
+    }
+    let series = neon_re::search(&neon_re::compile("Count (\\d+) states ([\\d.]+), but the larger counts imply ([\\d.]+)", false, false), summary.as_str());
+    if series.ok {
+        return String::from("main");
+    }
+    if summary.as_str().starts_with("notes say ") {
+        return String::from("unverified");
+    }
+    let _ = text;
+    String::from("main")
+}
+
+fn concern_key(summary: &str) -> String {
+    let folded = neon_num::collapse_ws(neon_str::lower_ascii(summary).as_str());
+    if folded.as_str().contains("ask_human") && folded.as_str().contains("skip") {
+        return String::from("action:ask_human");
+    }
+    if folded.as_str().contains("hold_review") && folded.as_str().contains("skip") {
+        return String::from("action:hold_review");
+    }
+    let m = neon_re::search(&neon_re::compile("the action ([a-z0-9_]+) is both required and excluded", false, false), folded.as_str());
+    if m.ok {
+        return neon_str::cat2("action:", neon_re::group(&m, 1).as_str());
+    }
+    if (folded.as_str().contains("1.2b") && folded.as_str().contains("unverified"))
+        || folded.as_str().contains("same quantity is marked both unverified and observed")
+        || folded.as_str().contains("same figure is marked both unverified and verified") {
+        return String::from("label:status");
+    }
+    if (folded.as_str().contains("paid api funnel") && folded.as_str().contains("upsell"))
+        || folded.as_str().starts_with("notes ban upsells") {
+        return String::from("policy:upsell");
+    }
+    if folded.as_str().contains("serves all three") || folded.as_str().contains("serves every listed surface") {
+        return String::from("build:surfaces");
+    }
+    if (folded.as_str().contains("rationale for locked") && folded.as_str().contains("option b"))
+        || (folded.as_str().contains("rationale for locked option") && folded.as_str().contains("agrees with"))
+        || (folded.as_str().starts_with("the rationale for option") && folded.as_str().contains("describes option")) {
+        return String::from("option:rationale");
+    }
+    if folded.as_str().contains("no floor row") || folded.as_str().contains("does not appear in a later total") {
+        return String::from("figure:unused-double");
+    }
+    if folded.as_str().contains("70-500") || folded.as_str().contains("70–500")
+        || (folded.as_str().contains("section labeled observed") && folded.as_str().contains("unverified")) {
+        return String::from("label:scope");
+    }
+    if folded.as_str().contains("still recommend") && folded.as_str().contains("option") {
+        return String::from("option:still-open");
+    }
+    String::new()
+}
+
+fn drop_restated(rows: &Vec<neon_json::Json>) -> Vec<neon_json::Json> {
+    let mut claimed: Vec<String> = Vec::new();
+    let n = rows.len();
+    let mut i: usize = 0;
+    while i < n {
+        if jstr_of(&rows[i], "source").as_str() == "v329" {
+            let key = concern_key(jstr_of(&rows[i], "summary").as_str());
+            if key.len() > 0 && !contains_str(&claimed, key.as_str()) {
+                claimed.push(key);
+            }
+        }
+        i = i + 1;
+    }
+    let mut seen: Vec<String> = Vec::new();
+    let mut out: Vec<neon_json::Json> = Vec::new();
+    i = 0;
+    while i < n {
+        let key = concern_key(jstr_of(&rows[i], "summary").as_str());
+        if jstr_of(&rows[i], "source").as_str() == "v329" {
+            if key.len() > 0 && contains_str(&seen, key.as_str()) {
+                i = i + 1;
+                continue;
+            }
+            if key.len() > 0 {
+                seen.push(key);
+            }
+            out.push(neon_json::clone_json(&rows[i]));
+            i = i + 1;
+            continue;
+        }
+        if key.len() > 0 && contains_str(&claimed, key.as_str()) {
+            i = i + 1;
+            continue;
+        }
+        out.push(neon_json::clone_json(&rows[i]));
+        i = i + 1;
+    }
+    out
+}
+
+fn dedupe_main(rows: Vec<neon_json::Json>) -> Vec<neon_json::Json> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut out: Vec<neon_json::Json> = Vec::new();
+    let n = rows.len();
+    let mut i: usize = 0;
+    while i < n {
+        let key = neon_num::collapse_ws(neon_str::lower_ascii(jstr_of(&rows[i], "summary").as_str()).as_str());
+        if !contains_str(&seen, key.as_str()) {
+            seen.push(key);
+            out.push(neon_json::clone_json(&rows[i]));
+        }
+        i = i + 1;
+    }
+    out
+}

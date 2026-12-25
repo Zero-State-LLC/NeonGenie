@@ -1,0 +1,729 @@
+// Blood port of scripts/wizard.py
+// --run still shells out to the Python neon_genie.py CLI.
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+
+fn has_flag(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == flag { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn flag_val(flag: &str) -> String {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        let a = args_get(i);
+        if a == flag {
+            if i + 1 < n { return String::from(args_get(i + 1)); }
+        }
+        let pref = neon_str::cat2(flag, "=");
+        if a.starts_with(pref.as_str()) {
+            return neon_str::slice_from(a, pref.len());
+        }
+        i = i + 1;
+    }
+    String::new()
+}
+
+fn fail_wiz(msg: &str, missing: &str) {
+    eprint("FAIL: wizard: ");
+    eprintln(msg);
+    if missing.len() > 0 {
+        eprint("  missing: ");
+        eprintln(missing);
+    }
+    process_exit(2);
+}
+
+fn known_recipe(name: &str) -> bool {
+    name == "agentic" || name == "audit" || name == "capital-sprint" || name == "commercial"
+        || name == "evidence" || name == "fragmentation" || name == "memetic"
+        || name == "opportunity" || name == "product-audit" || name == "zero-option"
+        || name == "zero-option-executable"
+}
+
+fn known_recipes_csv() -> &'static str {
+    "agentic, audit, capital-sprint, commercial, evidence, fragmentation, memetic, opportunity, product-audit, zero-option, zero-option-executable"
+}
+
+fn preset_ok(p: &str) -> bool {
+    p == "audit" || p == "check" || p == "doctor" || p == "offline-scaffold" || p == "opportunity"
+        || p == "privacy" || p == "product-audit" || p == "quick" || p == "route-sample" || p == "zero-option"
+}
+
+fn intent_ok(i: &str) -> bool {
+    i == "check" || i == "doctor" || i == "privacy" || i == "recipe" || i == "route" || i == "run"
+}
+
+fn allowed_key(k: &str) -> bool {
+    k == "schema" || k == "path" || k == "intent" || k == "recipe" || k == "recipe_name"
+        || k == "brief" || k == "text" || k == "out" || k == "packet" || k == "packet_type"
+        || k == "validate_packet" || k == "json_out"
+}
+
+fn obj_set(obj: &neon_json::Json, key: &str, val: neon_json::Json) -> neon_json::Json {
+    neon_privacy_set(obj, key, val)
+}
+
+fn neon_privacy_set(obj: &neon_json::Json, key: &str, val: neon_json::Json) -> neon_json::Json {
+    let fields = neon_json::obj_fields(obj);
+    let mut out: Vec<neon_json::Field> = Vec::new();
+    let n = fields.len();
+    let mut i: usize = 0;
+    let mut found = false;
+    while i < n {
+        if fields[i].k.as_str() == key {
+            out.push(neon_json::field(key, neon_json::clone_json(&val)));
+            found = true;
+        } else {
+            out.push(neon_json::field(fields[i].k.as_str(), neon_json::clone_json(&fields[i].v)));
+        }
+        i = i + 1;
+    }
+    if !found {
+        out.push(neon_json::field(key, val));
+    }
+    neon_json::Json::Obj(out)
+}
+
+fn merge_obj(base: &neon_json::Json, extra: &neon_json::Json) -> neon_json::Json {
+    let mut cur = neon_json::clone_json(base);
+    let fields = neon_json::obj_fields(extra);
+    let n = fields.len();
+    let mut i: usize = 0;
+    while i < n {
+        cur = obj_set(&cur, fields[i].k.as_str(), neon_json::clone_json(&fields[i].v));
+        i = i + 1;
+    }
+    cur
+}
+
+fn preset_answers(preset: &str) -> neon_json::Json {
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    f.push(neon_json::field("schema", neon_json::jstr("neon-genie-wizard-answers.v1")));
+    if preset == "doctor" {
+        f.push(neon_json::field("path", neon_json::jstr("resolve")));
+        f.push(neon_json::field("intent", neon_json::jstr("doctor")));
+    } else if preset == "check" {
+        f.push(neon_json::field("path", neon_json::jstr("resolve")));
+        f.push(neon_json::field("intent", neon_json::jstr("check")));
+    } else if preset == "privacy" {
+        f.push(neon_json::field("path", neon_json::jstr("resolve")));
+        f.push(neon_json::field("intent", neon_json::jstr("privacy")));
+        f.push(neon_json::field("json_out", neon_json::jbool(true)));
+    } else if preset == "product-audit" {
+        f.push(neon_json::field("path", neon_json::jstr("resolve")));
+        f.push(neon_json::field("intent", neon_json::jstr("run")));
+        f.push(neon_json::field("recipe", neon_json::jstr("product-audit")));
+        f.push(neon_json::field("out", neon_json::jstr("out/neon-genie/wizard-product-audit")));
+    } else if preset == "zero-option" {
+        f.push(neon_json::field("path", neon_json::jstr("resolve")));
+        f.push(neon_json::field("intent", neon_json::jstr("run")));
+        f.push(neon_json::field("recipe", neon_json::jstr("zero-option")));
+        f.push(neon_json::field("out", neon_json::jstr("out/neon-genie/wizard-zero-option")));
+    } else if preset == "opportunity" {
+        f.push(neon_json::field("path", neon_json::jstr("resolve")));
+        f.push(neon_json::field("intent", neon_json::jstr("run")));
+        f.push(neon_json::field("recipe", neon_json::jstr("opportunity")));
+        f.push(neon_json::field("out", neon_json::jstr("out/neon-genie/wizard-opportunity")));
+    } else if preset == "audit" {
+        f.push(neon_json::field("path", neon_json::jstr("resolve")));
+        f.push(neon_json::field("intent", neon_json::jstr("run")));
+        f.push(neon_json::field("recipe", neon_json::jstr("audit")));
+        f.push(neon_json::field("out", neon_json::jstr("out/neon-genie/wizard-audit")));
+    } else if preset == "route-sample" {
+        f.push(neon_json::field("path", neon_json::jstr("resolve")));
+        f.push(neon_json::field("intent", neon_json::jstr("route")));
+        f.push(neon_json::field("text", neon_json::jstr("zero capital first cash app idea between jobs")));
+        f.push(neon_json::field("json_out", neon_json::jbool(true)));
+    } else if preset == "offline-scaffold" {
+        f.push(neon_json::field("path", neon_json::jstr("resolve")));
+        f.push(neon_json::field("intent", neon_json::jstr("run")));
+        f.push(neon_json::field("recipe", neon_json::jstr("product-audit")));
+        f.push(neon_json::field("out", neon_json::jstr("out/neon-genie/wizard-offline")));
+    } else if preset == "quick" {
+        f.push(neon_json::field("path", neon_json::jstr("quick")));
+        f.push(neon_json::field("out", neon_json::jstr("out/neon-genie/wizard-quick")));
+    }
+    neon_json::Json::Obj(f)
+}
+
+fn coach_base() -> Vec<neon_json::Json> {
+    let mut v: Vec<neon_json::Json> = Vec::new();
+    v.push(neon_json::jstr("Open Hermes with Neon Genie loaded"));
+    v.push(neon_json::jstr("OPEN → ALIGN → ASCEND → CLEAR → SEAL"));
+    v.push(neon_json::jstr("Do not invent buyers, capital, or skills the operator did not declare"));
+    v.push(neon_json::jstr("Label claims: OBSERVED | INFERRED | SPECULATIVE | NOT_COMPUTABLE"));
+    v.push(neon_json::jstr("Advisory only — no spend, publish, contact, or repo mutation"));
+    v
+}
+
+fn safety_notes() -> Vec<neon_json::Json> {
+    let mut v: Vec<neon_json::Json> = Vec::new();
+    v.push(neon_json::jstr("advisory_only"));
+    v.push(neon_json::jstr("packaging only — product judgment remains in Hermes + SKILL.md"));
+    v.push(neon_json::jstr("no spend / publish / repo mutation"));
+    v
+}
+
+fn argv_json(items: &Vec<String>) -> neon_json::Json {
+    let mut arr: Vec<neon_json::Json> = Vec::new();
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        arr.push(neon_json::jstr(items[i].as_str()));
+        i = i + 1;
+    }
+    neon_json::Json::Arr(arr)
+}
+
+fn get_str(obj: &neon_json::Json, key: &str) -> String {
+    let v = neon_json::json_get(obj, key);
+    if neon_json::is_null(&v) { return String::new(); }
+    neon_json::as_str(&v)
+}
+
+fn get_bool(obj: &neon_json::Json, key: &str, default: bool) -> bool {
+    if !neon_json::json_has(obj, key) { return default; }
+    neon_json::as_bool_true(&neon_json::json_get(obj, key))
+}
+
+fn validate_answers(answers: &neon_json::Json) -> neon_json::Json {
+    let fields = neon_json::obj_fields(answers);
+    let mut unknown: Vec<String> = Vec::new();
+    let n = fields.len();
+    let mut i: usize = 0;
+    while i < n {
+        if !allowed_key(fields[i].k.as_str()) {
+            unknown.push(String::from(fields[i].k.as_str()));
+        }
+        i = i + 1;
+    }
+    if unknown.len() > 0 {
+        // Python prints sorted unknown keys repr
+        neon_fs::sort_strings(&mut unknown);
+        let mut msg = String::from("unknown keys: [");
+        i = 0;
+        while i < unknown.len() {
+            if i > 0 { msg.push_str(", "); }
+            msg.push_str("'");
+            msg.push_str(unknown[i].as_str());
+            msg.push_str("'");
+            i = i + 1;
+        }
+        msg.push_str("]");
+        fail_wiz(msg.as_str(), "");
+    }
+    if get_str(answers, "schema").as_str() != "neon-genie-wizard-answers.v1" {
+        fail_wiz("schema must be neon-genie-wizard-answers.v1", "");
+    }
+    let mut path = get_str(answers, "path");
+    if path.len() == 0 { path = String::from("resolve"); }
+    if path.as_str() != "resolve" && path.as_str() != "quick" {
+        fail_wiz(neon_str::cat2("unknown path: ", path.as_str()).as_str(), "");
+    }
+    let mut out = neon_privacy_set(answers, "path", neon_json::jstr(path.as_str()));
+    if !neon_json::json_has(&out, "json_out") {
+        out = neon_privacy_set(&out, "json_out", neon_json::jbool(true));
+    }
+    if !neon_json::json_has(&out, "validate_packet") {
+        out = neon_privacy_set(&out, "validate_packet", neon_json::jbool(false));
+    }
+    if path.as_str() == "quick" {
+        if get_str(&out, "out").len() == 0 {
+            out = neon_privacy_set(&out, "out", neon_json::jstr("out/neon-genie/wizard-quick"));
+        }
+        return out;
+    }
+    let intent = get_str(&out, "intent");
+    if !intent_ok(intent.as_str()) {
+        if intent.len() == 0 {
+            fail_wiz("intent required for path=resolve; one of ['check', 'doctor', 'privacy', 'recipe', 'route', 'run']", "intent");
+        }
+        fail_wiz("intent required for path=resolve; one of ['check', 'doctor', 'privacy', 'recipe', 'route', 'run']", "");
+    }
+    let recipe = get_str(&out, "recipe");
+    let mut recipe_name = get_str(&out, "recipe_name");
+    if recipe_name.len() == 0 { recipe_name = String::from(recipe.as_str()); }
+    if intent.as_str() == "run" {
+        if recipe.len() == 0 && get_str(&out, "brief").len() == 0 && get_str(&out, "text").len() == 0 {
+            fail_wiz("intent=run requires recipe, brief, or text", "recipe|brief|text");
+        }
+        if recipe.len() > 0 && !known_recipe(recipe.as_str()) {
+            fail_wiz(neon_str::cat4("unknown recipe: ", recipe.as_str(), "; known: ", known_recipes_csv()).as_str(), "");
+        }
+        if get_str(&out, "out").len() == 0 {
+            out = neon_privacy_set(&out, "out", neon_json::jstr("out/neon-genie/wizard-run"));
+        }
+    } else if intent.as_str() == "route" {
+        if get_str(&out, "text").len() == 0 && get_str(&out, "brief").len() == 0 {
+            fail_wiz("intent=route requires text or brief", "text|brief");
+        }
+    } else if intent.as_str() == "recipe" {
+        if recipe_name.len() == 0 {
+            fail_wiz("intent=recipe requires recipe_name or recipe", "recipe_name");
+        }
+        if !known_recipe(recipe_name.as_str()) {
+            fail_wiz(neon_str::cat4("unknown recipe: ", recipe_name.as_str(), "; known: ", known_recipes_csv()).as_str(), "");
+        }
+        out = neon_privacy_set(&out, "recipe_name", neon_json::jstr(recipe_name.as_str()));
+    }
+    out
+}
+
+fn resolve_plan(answers: &neon_json::Json, will_run: bool, root: &str) -> neon_json::Json {
+    let a = validate_answers(answers);
+    let path = get_str(&a, "path");
+    if path.as_str() == "quick" {
+        let out = get_str(&a, "out");
+        let mut steps: Vec<neon_json::Json> = Vec::new();
+        let mut s1: Vec<neon_json::Field> = Vec::new();
+        s1.push(neon_json::field("id", neon_json::jstr("env_intro")));
+        s1.push(neon_json::field("job", neon_json::Json::Null));
+        s1.push(neon_json::field("argv", neon_json::Json::Null));
+        let intro = neon_str::cat4("skill_root=", root, "; export HERMES_SKILL_DIR if needed; authority=advisory_only", "");
+        s1.push(neon_json::field("summary", neon_json::jstr(intro.as_str())));
+        steps.push(neon_json::Json::Obj(s1));
+        let mut s2: Vec<neon_json::Field> = Vec::new();
+        s2.push(neon_json::field("id", neon_json::jstr("doctor")));
+        s2.push(neon_json::field("job", neon_json::jstr("doctor")));
+        let mut dargv: Vec<String> = Vec::new();
+        dargv.push(String::from("doctor"));
+        s2.push(neon_json::field("argv", argv_json(&dargv)));
+        s2.push(neon_json::field("summary", neon_json::jstr("Full install smoke suite")));
+        steps.push(neon_json::Json::Obj(s2));
+        let mut s3: Vec<neon_json::Field> = Vec::new();
+        s3.push(neon_json::field("id", neon_json::jstr("sample_run")));
+        s3.push(neon_json::field("job", neon_json::jstr("run")));
+        let mut rargv: Vec<String> = Vec::new();
+        rargv.push(String::from("run"));
+        rargv.push(String::from("--recipe"));
+        rargv.push(String::from("product-audit"));
+        rargv.push(String::from("--out"));
+        rargv.push(String::from(out.as_str()));
+        s3.push(neon_json::field("argv", argv_json(&rargv)));
+        s3.push(neon_json::field("summary", neon_json::jstr(neon_str::cat2("Sample packaging workspace under ", out.as_str()).as_str())));
+        steps.push(neon_json::Json::Obj(s3));
+        let mut s4: Vec<neon_json::Field> = Vec::new();
+        s4.push(neon_json::field("id", neon_json::jstr("handoff")));
+        s4.push(neon_json::field("job", neon_json::Json::Null));
+        s4.push(neon_json::field("argv", neon_json::Json::Null));
+        s4.push(neon_json::field("summary", neon_json::jstr(neon_str::cat3("Open ", out.as_str(), "/run-envelope.json and HERMES_NEXT.md; resume product judgment in Hermes chat").as_str())));
+        steps.push(neon_json::Json::Obj(s4));
+        let mut coach = coach_base();
+        coach.push(neon_json::jstr(neon_str::cat3("After quick path: open ", out.as_str(), "/run-envelope.json").as_str()));
+        coach.push(neon_json::jstr("Hermes may set research.enabled=false for offline-only work"));
+        let mut safety = safety_notes();
+        safety.push(neon_json::jstr("writes only under --out when executed"));
+        let mut p: Vec<neon_json::Field> = Vec::new();
+        p.push(neon_json::field("schema", neon_json::jstr("neon-genie-wizard-plan.v1")));
+        p.push(neon_json::field("path", neon_json::jstr("quick")));
+        p.push(neon_json::field("intent", neon_json::Json::Null));
+        p.push(neon_json::field("job", neon_json::jstr("sequence")));
+        p.push(neon_json::field("argv", neon_json::Json::Null));
+        p.push(neon_json::field("steps", neon_json::Json::Arr(steps)));
+        p.push(neon_json::field("rationale", neon_json::jstr("Week-one onboarding: smoke + sample product-audit package")));
+        p.push(neon_json::field("safety_notes", neon_json::Json::Arr(safety)));
+        p.push(neon_json::field("hermes_coach", neon_json::Json::Arr(coach)));
+        p.push(neon_json::field("authority", neon_json::jstr("advisory_only")));
+        p.push(neon_json::field("will_run", neon_json::jbool(will_run)));
+        return neon_json::Json::Obj(p);
+    }
+
+    let intent = get_str(&a, "intent");
+    let json_out = get_bool(&a, "json_out", true);
+    let mut argv: Vec<String> = Vec::new();
+    let mut rationale = String::new();
+    if intent.as_str() == "doctor" {
+        argv.push(String::from("doctor"));
+        rationale = String::from("Install smoke suite");
+    } else if intent.as_str() == "check" {
+        argv.push(String::from("check"));
+        rationale = String::from("Skill integrity check");
+    } else if intent.as_str() == "privacy" {
+        argv.push(String::from("privacy"));
+        if json_out { argv.push(String::from("--json")); }
+        rationale = String::from("Resolved repository privacy boundary");
+    } else if intent.as_str() == "route" {
+        argv.push(String::from("route"));
+        let brief = get_str(&a, "brief");
+        if brief.len() > 0 {
+            argv.push(String::from("--request"));
+            argv.push(brief);
+        }
+        let text = get_str(&a, "text");
+        if text.len() > 0 {
+            argv.push(String::from("--text"));
+            argv.push(text);
+        }
+        if json_out { argv.push(String::from("--json")); }
+        rationale = String::from("Suggest profiles from text/brief (packaging router only)");
+    } else if intent.as_str() == "recipe" {
+        let mut name = get_str(&a, "recipe_name");
+        if name.len() == 0 { name = get_str(&a, "recipe"); }
+        argv.push(String::from("recipe"));
+        argv.push(String::from("--name"));
+        argv.push(String::from(name.as_str()));
+        let outp = get_str(&a, "out");
+        if outp.len() > 0 {
+            argv.push(String::from("--out"));
+            argv.push(outp);
+        }
+        rationale = neon_str::cat2("Named example recipe: ", name.as_str());
+    } else if intent.as_str() == "run" {
+        argv.push(String::from("run"));
+        let recipe = get_str(&a, "recipe");
+        if recipe.len() > 0 {
+            argv.push(String::from("--recipe"));
+            argv.push(String::from(recipe.as_str()));
+        }
+        let brief = get_str(&a, "brief");
+        if brief.len() > 0 {
+            argv.push(String::from("--brief"));
+            argv.push(brief);
+        }
+        let text = get_str(&a, "text");
+        if text.len() > 0 {
+            argv.push(String::from("--text"));
+            argv.push(text);
+        }
+        let outp = get_str(&a, "out");
+        if outp.len() > 0 {
+            argv.push(String::from("--out"));
+            argv.push(outp);
+        }
+        let packet = get_str(&a, "packet");
+        if packet.len() > 0 {
+            argv.push(String::from("--packet"));
+            argv.push(packet);
+        }
+        let pt = get_str(&a, "packet_type");
+        if pt.len() > 0 {
+            argv.push(String::from("--type"));
+            argv.push(pt);
+        }
+        if get_bool(&a, "validate_packet", false) {
+            argv.push(String::from("--validate"));
+        }
+        let mut bits: Vec<String> = Vec::new();
+        if recipe.len() > 0 { bits.push(neon_str::cat2("recipe=", recipe.as_str())); }
+        let brief2 = get_str(&a, "brief");
+        if brief2.len() > 0 { bits.push(neon_str::cat2("brief=", brief2.as_str())); }
+        if get_str(&a, "text").len() > 0 { bits.push(String::from("text")); }
+        if bits.len() == 0 {
+            rationale = String::from("Operator packaging run: run");
+        } else {
+            rationale = neon_str::cat2("Operator packaging run: ", neon_str::join_str(&bits, ", ").as_str());
+        }
+    }
+
+    let mut coach = coach_base();
+    if intent.as_str() == "run" && get_str(&a, "out").len() > 0 {
+        coach.push(neon_json::jstr(neon_str::cat3("After packaging run: open ", get_str(&a, "out").as_str(), "/run-envelope.json").as_str()));
+    }
+    if get_str(&a, "recipe").as_str() == "product-audit" && neon_str::find(get_str(&a, "out").as_str(), "offline") >= 0 {
+        coach.push(neon_json::jstr("Offline coach: tell Hermes research.enabled=false / offline: true in chat"));
+    }
+    let mut p: Vec<neon_json::Field> = Vec::new();
+    p.push(neon_json::field("schema", neon_json::jstr("neon-genie-wizard-plan.v1")));
+    p.push(neon_json::field("path", neon_json::jstr("resolve")));
+    p.push(neon_json::field("intent", neon_json::jstr(intent.as_str())));
+    p.push(neon_json::field("job", neon_json::jstr(intent.as_str())));
+    p.push(neon_json::field("argv", argv_json(&argv)));
+    p.push(neon_json::field("steps", neon_json::Json::Null));
+    p.push(neon_json::field("rationale", neon_json::jstr(rationale.as_str())));
+    p.push(neon_json::field("safety_notes", neon_json::Json::Arr(safety_notes())));
+    p.push(neon_json::field("hermes_coach", neon_json::Json::Arr(coach)));
+    p.push(neon_json::field("authority", neon_json::jstr("advisory_only")));
+    p.push(neon_json::field("will_run", neon_json::jbool(will_run)));
+    neon_json::Json::Obj(p)
+}
+
+fn join_argv(v: &neon_json::Json) -> String {
+    let items = neon_json::arr_items(v);
+    let mut parts: Vec<String> = Vec::new();
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        parts.push(neon_json::as_str(&items[i]));
+        i = i + 1;
+    }
+    neon_str::join_str(&parts, " ")
+}
+
+fn format_human(plan: &neon_json::Json) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(neon_str::cat4("Neon Genie wizard plan — path=", get_str(plan, "path").as_str(), " job=", get_str(plan, "job").as_str()));
+    lines.push(neon_str::cat2("authority: ", get_str(plan, "authority").as_str()));
+    lines.push(neon_str::cat2("rationale: ", get_str(plan, "rationale").as_str()));
+    lines.push(String::new());
+    if get_str(plan, "path").as_str() == "quick" {
+        lines.push(String::from("steps:"));
+        let steps = neon_json::arr_items(&neon_json::json_get(plan, "steps"));
+        let n = steps.len();
+        let mut i: usize = 0;
+        while i < n {
+            let sid = get_str(&steps[i], "id");
+            let argv = neon_json::json_get(&steps[i], "argv");
+            if neon_json::is_arr(&argv) {
+                lines.push(neon_str::cat4("  - ", sid.as_str(), ": python scripts/neon_genie.py do ", join_argv(&argv).as_str()));
+            } else {
+                lines.push(neon_str::cat4("  - ", sid.as_str(), ": ", get_str(&steps[i], "summary").as_str()));
+            }
+            i = i + 1;
+        }
+    } else {
+        let argv = neon_json::json_get(plan, "argv");
+        if neon_json::is_arr(&argv) {
+            lines.push(neon_str::cat2("command: python scripts/neon_genie.py do ", join_argv(&argv).as_str()));
+        }
+    }
+    lines.push(String::new());
+    lines.push(String::from("safety:"));
+    let safety = neon_json::arr_items(&neon_json::json_get(plan, "safety_notes"));
+    let mut i: usize = 0;
+    while i < safety.len() {
+        lines.push(neon_str::cat2("  - ", neon_json::as_str(&safety[i]).as_str()));
+        i = i + 1;
+    }
+    lines.push(String::new());
+    lines.push(String::from("hermes_coach:"));
+    let coach = neon_json::arr_items(&neon_json::json_get(plan, "hermes_coach"));
+    i = 0;
+    while i < coach.len() {
+        lines.push(neon_str::cat2("  - ", neon_json::as_str(&coach[i]).as_str()));
+        i = i + 1;
+    }
+    lines.push(String::new());
+    if neon_json::as_bool_true(&neon_json::json_get(plan, "will_run")) {
+        lines.push(String::from("mode: RUN (will execute packaging jobs)"));
+    } else {
+        lines.push(String::from("mode: PRINT-ONLY (pass --run to execute)"));
+    }
+    neon_str::cat2(neon_str::join_str(&lines, "\n").as_str(), "\n")
+}
+
+fn run_job(root: &str, argv: &neon_json::Json) -> i32 {
+    let py = neon_fs::python_exe();
+    let cli = neon_fs::join2(neon_fs::join2(root, "scripts").as_str(), "neon_genie.py");
+    let mut cmd = neon_str::cat4(
+        "cd ",
+        neon_str::shell_quote(root).as_str(),
+        " && ",
+        neon_str::cat4(neon_str::shell_quote(py.as_str()).as_str(), " ", neon_str::shell_quote(cli.as_str()).as_str(), " do").as_str(),
+    );
+    let items = neon_json::arr_items(argv);
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        cmd.push_str(" ");
+        cmd.push_str(neon_str::shell_quote(neon_json::as_str(&items[i]).as_str()).as_str());
+        i = i + 1;
+    }
+    system(cmd.as_str())
+}
+
+fn execute_plan(plan: &neon_json::Json, root: &str) -> i32 {
+    if get_str(plan, "path").as_str() == "quick" {
+        let steps = neon_json::arr_items(&neon_json::json_get(plan, "steps"));
+        let n = steps.len();
+        let mut i: usize = 0;
+        while i < n {
+            let argv = neon_json::json_get(&steps[i], "argv");
+            let sid = get_str(&steps[i], "id");
+            if !neon_json::is_arr(&argv) {
+                print("==> ");
+                print(sid.as_str());
+                print(": ");
+                println(get_str(&steps[i], "summary").as_str());
+                i = i + 1;
+                continue;
+            }
+            print("==> ");
+            print(sid.as_str());
+            print(": do ");
+            println(join_argv(&argv).as_str());
+            let rc = run_job(root, &argv);
+            if rc != 0 {
+                eprint("FAIL: wizard step ");
+                eprint(sid.as_str());
+                eprint(" exit ");
+                eprintln(int_to_string(rc));
+                return rc;
+            }
+            print("OK: ");
+            println(sid.as_str());
+            i = i + 1;
+        }
+        println("PASS: wizard quick path");
+        return 0;
+    }
+    let argv = neon_json::json_get(plan, "argv");
+    if !neon_json::is_arr(&argv) {
+        eprintln("FAIL: plan has no argv");
+        return 1;
+    }
+    print("==> do ");
+    println(join_argv(&argv).as_str());
+    let rc = run_job(root, &argv);
+    if rc != 0 {
+        eprint("FAIL: wizard run exit ");
+        eprintln(int_to_string(rc));
+        return rc;
+    }
+    println("PASS: wizard resolve path");
+    0
+}
+
+fn print_help() {
+    println("usage: wizard.py [-h] [--path {quick,resolve}]");
+    println("                 [--preset {audit,check,doctor,offline-scaffold,opportunity,privacy,product-audit,quick,route-sample,zero-option}]");
+    println("                 [--answers ANSWERS] [--print-only] [--run] [--json] [--auto]");
+    println("                 [--out OUT]");
+    println("                 [--intent {check,doctor,privacy,recipe,route,run}]");
+    println("                 [--recipe RECIPE] [--text TEXT] [--brief BRIEF]");
+}
+
+fn main() {
+    if has_flag("-h") || has_flag("--help") {
+        print_help();
+        return;
+    }
+    let root = neon_fs::skill_root();
+    let answers_path = flag_val("--answers");
+    let preset = flag_val("--preset");
+    let path_flag = flag_val("--path");
+    let intent_flag = flag_val("--intent");
+    let recipe_flag = flag_val("--recipe");
+    let text_flag = flag_val("--text");
+    let brief_flag = flag_val("--brief");
+    let out_flag = flag_val("--out");
+    let auto = has_flag("--auto");
+    let print_only = has_flag("--print-only");
+    let run_flag = has_flag("--run");
+    let as_json = has_flag("--json");
+
+    let has_input = answers_path.len() > 0 || preset.len() > 0 || intent_flag.len() > 0
+        || recipe_flag.len() > 0 || text_flag.len() > 0 || brief_flag.len() > 0
+        || auto || path_flag.len() > 0;
+    if !has_input {
+        fail_wiz("non-TTY requires --answers, --preset, --path quick --auto, or other flags", "");
+    }
+
+    let mut answers = neon_json::Json::Obj(Vec::new());
+    if preset.len() > 0 {
+        if !preset_ok(preset.as_str()) {
+            fail_wiz(neon_str::cat2("unknown preset: ", preset.as_str()).as_str(), "");
+        }
+        answers = preset_answers(preset.as_str());
+    }
+    if answers_path.len() > 0 {
+        let text = if answers_path.as_str() == "-" {
+            // read stdin via temp
+            let tmp = neon_fs::tmp_path("wiz");
+            let cmd = neon_str::cat2("cat > ", neon_str::shell_quote(tmp.as_str()).as_str());
+            system(cmd.as_str());
+            let t = neon_fs::read_text(tmp.as_str());
+            t
+        } else {
+            if !neon_fs::is_file(answers_path.as_str()) {
+                fail_wiz(neon_str::cat2("cannot read answers: ", answers_path.as_str()).as_str(), "");
+            }
+            neon_fs::read_text(answers_path.as_str())
+        };
+        if !neon_json::parse_ok(text.as_str()) {
+            eprintln("FAIL: wizard: invalid JSON");
+            process_exit(2);
+        }
+        let file_ans = neon_json::parse(text.as_str());
+        if !neon_json::is_obj(&file_ans) {
+            fail_wiz("answers must be a JSON object", "");
+        }
+        answers = merge_obj(&answers, &file_ans);
+    }
+    if !neon_json::json_has(&answers, "schema") {
+        answers = neon_privacy_set(&answers, "schema", neon_json::jstr("neon-genie-wizard-answers.v1"));
+    }
+    if !neon_json::json_has(&answers, "path") {
+        answers = neon_privacy_set(&answers, "path", neon_json::jstr("resolve"));
+    }
+    if path_flag.len() > 0 {
+        answers = neon_privacy_set(&answers, "path", neon_json::jstr(path_flag.as_str()));
+    }
+    if intent_flag.len() > 0 {
+        answers = neon_privacy_set(&answers, "intent", neon_json::jstr(intent_flag.as_str()));
+        if !neon_json::json_has(&answers, "path") {
+            answers = neon_privacy_set(&answers, "path", neon_json::jstr("resolve"));
+        }
+    }
+    if recipe_flag.len() > 0 {
+        if get_str(&answers, "intent").as_str() == "recipe" {
+            answers = neon_privacy_set(&answers, "recipe_name", neon_json::jstr(recipe_flag.as_str()));
+        } else {
+            answers = neon_privacy_set(&answers, "recipe", neon_json::jstr(recipe_flag.as_str()));
+            if get_str(&answers, "intent").len() == 0 {
+                answers = neon_privacy_set(&answers, "intent", neon_json::jstr("run"));
+            }
+            answers = neon_privacy_set(&answers, "path", neon_json::jstr("resolve"));
+        }
+    }
+    if text_flag.len() > 0 {
+        answers = neon_privacy_set(&answers, "text", neon_json::jstr(text_flag.as_str()));
+        if get_str(&answers, "intent").len() == 0 {
+            answers = neon_privacy_set(&answers, "intent", neon_json::jstr("route"));
+        }
+        answers = neon_privacy_set(&answers, "path", neon_json::jstr("resolve"));
+    }
+    if brief_flag.len() > 0 {
+        answers = neon_privacy_set(&answers, "brief", neon_json::jstr(brief_flag.as_str()));
+        if get_str(&answers, "intent").len() == 0 {
+            answers = neon_privacy_set(&answers, "intent", neon_json::jstr("run"));
+        }
+        answers = neon_privacy_set(&answers, "path", neon_json::jstr("resolve"));
+    }
+    if out_flag.len() > 0 {
+        answers = neon_privacy_set(&answers, "out", neon_json::jstr(out_flag.as_str()));
+    }
+    if auto {
+        if get_str(&answers, "path").len() == 0 {
+            answers = neon_privacy_set(&answers, "path", neon_json::jstr("quick"));
+        }
+        if get_str(&answers, "path").as_str() == "quick" && get_str(&answers, "out").len() == 0 {
+            answers = neon_privacy_set(&answers, "out", neon_json::jstr("out/neon-genie/wizard-quick"));
+        }
+    }
+
+    answers = validate_answers(&answers);
+    if print_only && run_flag {
+        fail_wiz("pass only one of --print-only or --run", "");
+    }
+    let mut will_run = false;
+    if print_only {
+        will_run = false;
+    } else if run_flag {
+        will_run = true;
+    } else if get_str(&answers, "path").as_str() == "quick" {
+        if auto {
+            will_run = true;
+        } else {
+            fail_wiz("quick path on non-TTY requires --auto, --run, or --print-only", "");
+        }
+    }
+
+    let plan = resolve_plan(&answers, will_run, root.as_str());
+    if as_json {
+        print(neon_json::dumps_indent2(&plan).as_str());
+        println("");
+    } else {
+        print(format_human(&plan).as_str());
+    }
+    if will_run {
+        process_exit(execute_plan(&plan, root.as_str()));
+    }
+}

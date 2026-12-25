@@ -1,0 +1,59 @@
+// Blood port of scripts/recipe_product_audit.py
+// Backward-compatible wrapper → recipe_run.py --name product-audit
+mod neon_str;
+mod neon_fs;
+
+fn has_flag(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == flag { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn print_help() {
+    println("usage: recipe_product_audit.py [-h] [--list] [--name NAME] [--out OUT]");
+    println("");
+    println("Run Neon Genie packaging recipes");
+    println("");
+    println("options:");
+    println("  -h, --help   show this help message and exit");
+    println("  --list       List recipe names");
+    println("  --name NAME  Recipe name (default product-audit). Known: product-audit,");
+    println("               zero-option, zero-option-executable, fragmentation, commercial,");
+    println("               audit, agentic, memetic, evidence, opportunity, capital-sprint");
+    println("  --out OUT    Output directory (default out/neon-genie/<name>)");
+}
+
+fn main() {
+    if has_flag("-h") || has_flag("--help") {
+        print_help();
+        return;
+    }
+    let root = neon_fs::skill_root();
+    let py = neon_fs::python_exe();
+    let script = neon_fs::join2(neon_fs::join2(root.as_str(), "scripts").as_str(), "recipe_run.py");
+    let mut cmd = neon_str::cat4(
+        neon_str::shell_quote(py.as_str()).as_str(),
+        " ",
+        neon_str::shell_quote(script.as_str()).as_str(),
+        "",
+    );
+    let inject = !has_flag("--name") && !has_flag("-h") && !has_flag("--help") && !has_flag("--list");
+    if inject {
+        cmd = String::from(neon_str::cat2(cmd.as_str(), " --name product-audit").as_str());
+    }
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        cmd = String::from(neon_str::cat3(cmd.as_str(), " ", neon_str::shell_quote(args_get(i)).as_str()).as_str());
+        i = i + 1;
+    }
+    let full = neon_str::cat4("cd ", neon_str::shell_quote(root.as_str()).as_str(), " && ", cmd.as_str());
+    let code = system(full.as_str());
+    if code != 0 {
+        process_exit(code);
+    }
+}

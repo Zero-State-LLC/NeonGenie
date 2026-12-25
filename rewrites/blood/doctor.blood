@@ -1,0 +1,153 @@
+// Blood port of scripts/doctor.py
+// Runs the same Python packaging steps as the original smoke suite.
+mod neon_str;
+mod neon_fs;
+
+fn step(root: &str, name: &str, args: &str) -> i32 {
+    print("==> ");
+    println(name);
+    let py = neon_fs::python_exe();
+    let cli = neon_fs::join2(neon_fs::join2(root, "scripts").as_str(), "neon_genie.py");
+    let cmd = neon_str::cat4(
+        "cd ",
+        neon_str::shell_quote(root).as_str(),
+        " && ",
+        neon_str::cat4(
+            neon_str::shell_quote(py.as_str()).as_str(),
+            " ",
+            neon_str::shell_quote(cli.as_str()).as_str(),
+            args,
+        ).as_str(),
+    );
+    let code = system(cmd.as_str());
+    if code != 0 {
+        eprint("FAIL: ");
+        eprint(name);
+        eprint(" (exit ");
+        eprint(int_to_string(code));
+        eprintln(")");
+        return code;
+    }
+    print("OK: ");
+    println(name);
+    0
+}
+
+fn run_py(root: &str, script_rel: &str) -> i32 {
+    let py = neon_fs::python_exe();
+    let script = neon_fs::join2(root, script_rel);
+    let cmd = neon_str::cat4(
+        "cd ",
+        neon_str::shell_quote(root).as_str(),
+        " && ",
+        neon_str::cat3(
+            neon_str::shell_quote(py.as_str()).as_str(),
+            " ",
+            neon_str::shell_quote(script.as_str()).as_str(),
+        ).as_str(),
+    );
+    system(cmd.as_str())
+}
+
+fn main() {
+    let root = neon_fs::skill_root();
+    let mut code = step(root.as_str(), "skill integrity", " do check");
+    if code != 0 { process_exit(code); }
+    code = step(root.as_str(), "privacy diagnostics", " do privacy --json");
+    if code != 0 { process_exit(code); }
+
+    let dist = neon_fs::join2(root.as_str(), "distribution.yaml");
+    if neon_fs::is_file(dist.as_str()) && !neon_fs::is_hub_layout(root.as_str()) {
+        code = step(root.as_str(), "distribution spine", " do dist verify");
+        if code != 0 { process_exit(code); }
+    } else {
+        println("==> distribution spine");
+        println("SKIP: hub layout or no distribution.yaml (expected on Hub installs)");
+    }
+
+    code = step(root.as_str(), "golden gate evals", " do eval");
+    if code != 0 { process_exit(code); }
+    code = step(root.as_str(), "golden transcripts", " do transcripts");
+    if code != 0 { process_exit(code); }
+    code = step(root.as_str(), "behavioral invariants", " do behavioral --suite");
+    if code != 0 { process_exit(code); }
+    code = step(root.as_str(), "recipe list", " do recipe --list");
+    if code != 0 { process_exit(code); }
+
+    code = step(root.as_str(), "recipe smoke: product-audit", " do recipe --name product-audit --out out/neon-genie/doctor-product-audit");
+    if code != 0 { process_exit(code); }
+    code = step(root.as_str(), "recipe smoke: commercial", " do recipe --name commercial --out out/neon-genie/doctor-commercial");
+    if code != 0 { process_exit(code); }
+    code = step(root.as_str(), "recipe smoke: audit", " do recipe --name audit --out out/neon-genie/doctor-audit");
+    if code != 0 { process_exit(code); }
+    code = step(root.as_str(), "recipe smoke: agentic", " do recipe --name agentic --out out/neon-genie/doctor-agentic");
+    if code != 0 { process_exit(code); }
+    code = step(root.as_str(), "recipe smoke: memetic", " do recipe --name memetic --out out/neon-genie/doctor-memetic");
+    if code != 0 { process_exit(code); }
+    code = step(root.as_str(), "recipe smoke: evidence", " do recipe --name evidence --out out/neon-genie/doctor-evidence");
+    if code != 0 { process_exit(code); }
+    code = step(root.as_str(), "recipe smoke: opportunity", " do recipe --name opportunity --out out/neon-genie/doctor-opportunity");
+    if code != 0 { process_exit(code); }
+    code = step(root.as_str(), "recipe smoke: capital-sprint", " do recipe --name capital-sprint --out out/neon-genie/doctor-capital-sprint");
+    if code != 0 { process_exit(code); }
+
+    code = step(root.as_str(), "sample opportunity validate", " do validate --packet examples/packets/sample-opportunity.packet.json --type opportunity");
+    if code != 0 { process_exit(code); }
+    code = step(root.as_str(), "sample commercial validate", " do validate --packet examples/packets/sample-commercial.packet.json --type commercial");
+    if code != 0 { process_exit(code); }
+    code = step(root.as_str(), "run-envelope present after product-audit", " do validate --packet out/neon-genie/doctor-product-audit/run-envelope.json --type envelope --strict-authority");
+    if code != 0 { process_exit(code); }
+
+    let route_test = neon_fs::join2(neon_fs::join2(root.as_str(), "scripts").as_str(), "test_route_profiles.py");
+    if neon_fs::is_file(route_test.as_str()) {
+        println("==> founder profile routing");
+        let rc = run_py(root.as_str(), "scripts/test_route_profiles.py");
+        if rc != 0 {
+            eprintln("FAIL: founder profile routing");
+            process_exit(rc);
+        }
+        println("OK: founder profile routing");
+    } else {
+        println("==> founder profile routing");
+        println("SKIP: test_route_profiles.py not present");
+    }
+
+    let tests: Vec<&str> = Vec::new();
+    // Blood vec! of str may not support .len(); push manually
+    let mut names: Vec<&str> = Vec::new();
+    names.push("test_bakeoff_six.py");
+    names.push("test_bakeoff_round2.py");
+    names.push("test_bakeoff_v330.py");
+    names.push("test_bakeoff_v331.py");
+    names.push("test_firecrawl_research.py");
+    names.push("test_bakeoff_v333.py");
+    names.push("test_bakeoff_v334.py");
+    names.push("test_bakeoff_v335.py");
+    names.push("test_bakeoff_v336.py");
+    let mut i: usize = 0;
+    while i < names.len() {
+        let rel = neon_str::cat2("scripts/", names[i]);
+        let path = neon_fs::join2(root.as_str(), rel.as_str());
+        print("==> ");
+        println(names[i]);
+        if neon_fs::is_file(path.as_str()) {
+            let rc = run_py(root.as_str(), rel.as_str());
+            if rc != 0 {
+                eprint("FAIL: ");
+                eprintln(names[i]);
+                process_exit(rc);
+            }
+            print("OK: ");
+            println(names[i]);
+        } else {
+            print("SKIP: ");
+            print(names[i]);
+            println(" not present");
+        }
+        i = i + 1;
+    }
+
+    println("");
+    println("PASS: neon-genie doctor (all smokes green)");
+    println("  authority remains advisory_only; no execution granted");
+}

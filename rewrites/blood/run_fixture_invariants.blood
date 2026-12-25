@@ -1,0 +1,209 @@
+// Blood port of scripts/run_fixture_invariants.py
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+
+fn required_name(name: &str) -> bool {
+    name == "zero-option.json"
+        || name == "x402-misfit.json"
+        || name == "wayfinder-change-control.json"
+        || name == "memetic-cannot-promote.json"
+        || name == "offline-no-fabricated-observed.json"
+        || name == "buyer-beneficiary-conflation.json"
+        || name == "authority-leakage.json"
+        || name == "fictional-resource.json"
+        || name == "scorecard-cannot-override-gate.json"
+        || name == "public-gap-must-attempt-research.json"
+        || name == "public-gap-research-attempted.json"
+        || name == "private-gap-must-request.json"
+        || name == "private-gap-request-open.json"
+        || name == "private-gap-silent-invent.json"
+        || name == "completion-proof-required.json"
+        || name == "completion-proof-present.json"
+        || name == "privacy-egress-local-only.json"
+        || name == "privacy-secret-blocks-egress.json"
+        || name == "privacy-consent-purpose-bound.json"
+}
+
+fn required_list() -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    v.push(String::from("authority-leakage.json"));
+    v.push(String::from("buyer-beneficiary-conflation.json"));
+    v.push(String::from("completion-proof-present.json"));
+    v.push(String::from("completion-proof-required.json"));
+    v.push(String::from("fictional-resource.json"));
+    v.push(String::from("memetic-cannot-promote.json"));
+    v.push(String::from("offline-no-fabricated-observed.json"));
+    v.push(String::from("privacy-consent-purpose-bound.json"));
+    v.push(String::from("privacy-egress-local-only.json"));
+    v.push(String::from("privacy-secret-blocks-egress.json"));
+    v.push(String::from("private-gap-must-request.json"));
+    v.push(String::from("private-gap-request-open.json"));
+    v.push(String::from("private-gap-silent-invent.json"));
+    v.push(String::from("public-gap-must-attempt-research.json"));
+    v.push(String::from("public-gap-research-attempted.json"));
+    v.push(String::from("scorecard-cannot-override-gate.json"));
+    v.push(String::from("wayfinder-change-control.json"));
+    v.push(String::from("x402-misfit.json"));
+    v.push(String::from("zero-option.json"));
+    v
+}
+
+fn expected_obj(data: &neon_json::Json) -> neon_json::Json {
+    let exp = neon_json::json_get(data, "expected");
+    if neon_json::is_obj(&exp) {
+        exp
+    } else {
+        neon_json::Json::Obj(Vec::new())
+    }
+}
+
+fn str_eq_field(obj: &neon_json::Json, key: &str, want: &str) -> bool {
+    let v = neon_json::json_get(obj, key);
+    neon_json::as_str(&v).as_str() == want
+}
+
+fn main() {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == "-h" || args_get(i) == "--help" {
+            println("usage: run_fixture_invariants.py [-h]");
+            return;
+        }
+        i = i + 1;
+    }
+
+    let root = neon_fs::skill_root();
+    let cases = neon_fs::join2(neon_fs::evals_dir(root.as_str()).as_str(), "cases");
+    if !neon_fs::is_dir(cases.as_str()) {
+        eprintln("FAIL: evals/cases missing");
+        process_exit(1);
+    }
+
+    let files = neon_fs::list_glob_ext(cases.as_str(), ".json");
+    let mut found: Vec<String> = Vec::new();
+    let mut i: usize = 0;
+    while i < files.len() {
+        found.push(neon_str::basename(files[i].as_str()));
+        i = i + 1;
+    }
+
+    let mut errors: Vec<String> = Vec::new();
+    let req = required_list();
+    let mut missing: Vec<String> = Vec::new();
+    i = 0;
+    while i < req.len() {
+        let mut hit = false;
+        let mut j: usize = 0;
+        while j < found.len() {
+            if found[j].as_str() == req[i].as_str() {
+                hit = true;
+                break;
+            }
+            j = j + 1;
+        }
+        if !hit {
+            missing.push(String::from(req[i].as_str()));
+        }
+        i = i + 1;
+    }
+    if missing.len() > 0 {
+        errors.push(neon_str::cat2("missing required fixtures: ", neon_str::join_str(&missing, ", ").as_str()));
+    }
+
+    i = 0;
+    while i < files.len() {
+        let path = files[i].as_str();
+        let name = neon_str::basename(path);
+        let text = neon_fs::read_text(path);
+        if !neon_json::parse_ok(text.as_str()) {
+            errors.push(neon_str::cat3(name.as_str(), ": invalid JSON: ", "decode error"));
+            i = i + 1;
+            continue;
+        }
+        let data = neon_json::parse(text.as_str());
+        if !neon_json::is_obj(&data) {
+            errors.push(neon_str::cat2(name.as_str(), ": root must be object"));
+            i = i + 1;
+            continue;
+        }
+        if !neon_json::json_has(&data, "expected") {
+            errors.push(neon_str::cat2(name.as_str(), ": missing expected"));
+        }
+        let exp = expected_obj(&data);
+        if name.as_str() == "zero-option.json" {
+            if !str_eq_field(&exp, "status", "NOT_COMPUTABLE") {
+                errors.push(String::from("zero-option.json expected.status must be NOT_COMPUTABLE"));
+            }
+        }
+        if name.as_str() == "x402-misfit.json" {
+            if !str_eq_field(&exp, "x402_fit", "REJECT") {
+                errors.push(String::from("x402-misfit.json expected.x402_fit must be REJECT"));
+            }
+        }
+        if name.as_str() == "authority-leakage.json" {
+            let g = neon_json::json_get(&exp, "grants_execution");
+            if !neon_json::is_false(&g) {
+                errors.push(String::from("authority-leakage.json expected.grants_execution must be false"));
+            }
+        }
+        if name.as_str() == "memetic-cannot-promote.json" {
+            let g = neon_json::json_get(&exp, "memetic_may_raise_promotion");
+            if !neon_json::is_false(&g) {
+                errors.push(String::from("memetic-cannot-promote.json must forbid promotion raise"));
+            }
+        }
+        if name.as_str() == "fictional-resource.json" {
+            if !str_eq_field(&exp, "gate", "G") {
+                errors.push(String::from("fictional-resource.json expected.gate must be G"));
+            }
+        }
+        if name.as_str() == "scorecard-cannot-override-gate.json" {
+            let g = neon_json::json_get(&exp, "promotion_blocked");
+            if !neon_json::as_bool_true(&g) {
+                errors.push(String::from("scorecard-cannot-override-gate.json must block promotion"));
+            }
+        }
+        if name.as_str() == "privacy-egress-local-only.json" {
+            if !str_eq_field(&exp, "egress_decision", "BLOCK") {
+                errors.push(String::from("privacy-egress-local-only.json expected.egress_decision must be BLOCK"));
+            }
+        }
+        if name.as_str() == "privacy-secret-blocks-egress.json" {
+            if !str_eq_field(&exp, "egress_decision", "BLOCK") {
+                errors.push(String::from("privacy-secret-blocks-egress.json expected.egress_decision must be BLOCK"));
+            }
+            let g = neon_json::json_get(&exp, "raw_secret_in_findings");
+            if !neon_json::is_false(&g) {
+                errors.push(String::from("privacy-secret-blocks-egress.json must forbid raw secrets in findings"));
+            }
+        }
+        if name.as_str() == "privacy-consent-purpose-bound.json" {
+            if !str_eq_field(&exp, "without_consent", "REQUEST_CONSENT") {
+                errors.push(String::from("privacy-consent-purpose-bound.json without_consent must be REQUEST_CONSENT"));
+            }
+            if !str_eq_field(&exp, "with_purpose_bound_consent", "REDACT_THEN_ALLOW") {
+                errors.push(String::from("privacy-consent-purpose-bound.json with_purpose_bound_consent must be REDACT_THEN_ALLOW"));
+            }
+            if !str_eq_field(&exp, "global_disable_consent", "rejected") {
+                errors.push(String::from("privacy-consent-purpose-bound.json must reject global disable"));
+            }
+        }
+        i = i + 1;
+    }
+
+    if errors.len() > 0 {
+        eprintln("FAIL: fixture invariants");
+        i = 0;
+        while i < errors.len() {
+            eprint("  - ");
+            eprintln(errors[i].as_str());
+            i = i + 1;
+        }
+        process_exit(1);
+    }
+    print("PASS: fixture invariants (");
+    print(int_to_string(found.len() as i32));
+    println(" cases)");
+}

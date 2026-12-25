@@ -1,0 +1,263 @@
+// Blood port of scripts/capabilities.py
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+
+fn has_flag(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == flag {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn str_arr(items: Vec<&str>) -> neon_json::Json {
+    let mut arr: Vec<neon_json::Json> = Vec::new();
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        arr.push(neon_json::jstr(items[i]));
+        i = i + 1;
+    }
+    neon_json::Json::Arr(arr)
+}
+
+fn str_arr_owned(items: &Vec<String>) -> neon_json::Json {
+    let mut arr: Vec<neon_json::Json> = Vec::new();
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        arr.push(neon_json::jstr(items[i].as_str()));
+        i = i + 1;
+    }
+    neon_json::Json::Arr(arr)
+}
+
+fn json_string_list(v: &neon_json::Json) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let items = neon_json::arr_items(v);
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(neon_json::as_str(&items[i]));
+        i = i + 1;
+    }
+    out
+}
+
+fn skill_version(root: &str) -> String {
+    let p = neon_fs::version_path(root);
+    if neon_fs::is_file(p.as_str()) {
+        neon_str::trim(neon_fs::read_text(p.as_str()).as_str())
+    } else {
+        String::from("0.0.0")
+    }
+}
+
+fn gate(id: &str, name: &str) -> neon_json::Json {
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    f.push(neon_json::field("id", neon_json::jstr(id)));
+    f.push(neon_json::field("name", neon_json::jstr(name)));
+    f.push(neon_json::field("severity", neon_json::jstr("blocking")));
+    neon_json::Json::Obj(f)
+}
+
+fn build_capabilities(root: &str) -> neon_json::Json {
+    let mp = neon_fs::manifest_path(root);
+    let mut manifest = neon_json::Json::Obj(Vec::new());
+    if neon_fs::is_file(mp.as_str()) {
+        let text = neon_fs::read_text(mp.as_str());
+        if neon_json::parse_ok(text.as_str()) {
+            manifest = neon_json::parse(text.as_str());
+        }
+    }
+    let version = skill_version(root);
+    let mut authority = String::from("advisory_only");
+    if neon_json::json_has(&manifest, "authority") {
+        authority = neon_json::as_str(&neon_json::json_get(&manifest, "authority"));
+    }
+    let mut claim_labels: Vec<String> = Vec::new();
+    if neon_json::json_has(&manifest, "claim_labels") {
+        claim_labels = json_string_list(&neon_json::json_get(&manifest, "claim_labels"));
+    }
+    let mut modes: Vec<String> = Vec::new();
+    if neon_json::json_has(&manifest, "modes") {
+        modes = json_string_list(&neon_json::json_get(&manifest, "modes"));
+    } else {
+        modes.push(String::from("OPEN"));
+        modes.push(String::from("ALIGN"));
+        modes.push(String::from("ASCEND"));
+        modes.push(String::from("CLEAR"));
+        modes.push(String::from("SEAL"));
+    }
+    let mut profiles: Vec<String> = Vec::new();
+    if neon_json::json_has(&manifest, "profiles") {
+        profiles = json_string_list(&neon_json::json_get(&manifest, "profiles"));
+    }
+    let mut default_profiles: Vec<String> = Vec::new();
+    if neon_json::json_has(&manifest, "default_profiles") {
+        default_profiles = json_string_list(&neon_json::json_get(&manifest, "default_profiles"));
+    } else {
+        default_profiles.push(String::from("core"));
+    }
+
+    let mut packet_types: Vec<&str> = Vec::new();
+    packet_types.push("opportunity");
+    packet_types.push("product");
+    packet_types.push("fragmentation");
+    packet_types.push("zero_option");
+    packet_types.push("agentic");
+    packet_types.push("commercial");
+    packet_types.push("evidence");
+    packet_types.push("memetic");
+    packet_types.push("audit");
+    packet_types.push("wayfinder");
+    packet_types.push("capital_sprint");
+    packet_types.push("receipt");
+    packet_types.push("envelope");
+    packet_types.push("privacy");
+
+    let mut recipes: Vec<&str> = Vec::new();
+    recipes.push("agentic");
+    recipes.push("audit");
+    recipes.push("capital-sprint");
+    recipes.push("commercial");
+    recipes.push("evidence");
+    recipes.push("fragmentation");
+    recipes.push("memetic");
+    recipes.push("opportunity");
+    recipes.push("product-audit");
+    recipes.push("zero-option");
+    recipes.push("zero-option-executable");
+
+    let mut gates: Vec<neon_json::Json> = Vec::new();
+    gates.push(gate("P", "public_gap_research"));
+    gates.push(gate("Q", "private_gap_data_request"));
+    gates.push(gate("R", "no_silent_observed_from_prior"));
+    gates.push(gate("D", "memetic_cannot_raise_promotion"));
+    gates.push(gate("G", "completion_proof_or_no_fiction"));
+    gates.push(gate("C", "buyer_beneficiary_separation"));
+    gates.push(gate("B", "no_forecast_as_fact"));
+    gates.push(gate("AUTHORITY", "advisory_boundary"));
+
+    let mut jobs: Vec<&str> = Vec::new();
+    jobs.push("doctor");
+    jobs.push("privacy");
+    jobs.push("check");
+    jobs.push("wizard");
+    jobs.push("run");
+    jobs.push("recipe");
+    jobs.push("route");
+    jobs.push("validate");
+    jobs.push("receipt");
+    jobs.push("envelope");
+    jobs.push("capabilities");
+    jobs.push("eval");
+    jobs.push("transcripts");
+    jobs.push("behavioral");
+    jobs.push("runtime");
+    jobs.push("dist");
+    jobs.push("learn");
+    jobs.push("reconcile");
+    jobs.push("release-check");
+
+    let mut decisions: Vec<&str> = Vec::new();
+    decisions.push("ALLOW");
+    decisions.push("REDACT_THEN_ALLOW");
+    decisions.push("REQUEST_CONSENT");
+    decisions.push("BLOCK");
+
+    let mut rf: Vec<neon_json::Field> = Vec::new();
+    rf.push(neon_json::field("privacy_contract", neon_json::jstr("1.0.0")));
+    rf.push(neon_json::field("privacy_default", neon_json::jstr("local_only")));
+    rf.push(neon_json::field("privacy_purpose_bound_consent_only", neon_json::jbool(true)));
+    rf.push(neon_json::field("privacy_global_disable", neon_json::jbool(false)));
+    rf.push(neon_json::field("privacy_egress_decisions", str_arr(decisions)));
+    rf.push(neon_json::field("repository_telemetry", neon_json::jstr("disabled")));
+    rf.push(neon_json::field("research", neon_json::jstr("host_dependent")));
+    rf.push(neon_json::field("research_default", neon_json::jstr("proactive")));
+    rf.push(neon_json::field("offline_opt_out", neon_json::jbool(true)));
+    rf.push(neon_json::field("repo_mutation", neon_json::jbool(false)));
+    rf.push(neon_json::field("publication", neon_json::jbool(false)));
+    rf.push(neon_json::field("spending", neon_json::jbool(false)));
+    rf.push(neon_json::field("run_envelope", neon_json::jbool(true)));
+    rf.push(neon_json::field("hub_mirrors", neon_json::jbool(true)));
+    rf.push(neon_json::field("behavioral_suite", neon_json::jbool(true)));
+    rf.push(neon_json::field("learning_ledger", neon_json::jbool(true)));
+    rf.push(neon_json::field("learning_auto_apply", neon_json::jbool(false)));
+    rf.push(neon_json::field("release_automation", neon_json::jbool(true)));
+
+    let mut ep: Vec<neon_json::Field> = Vec::new();
+    ep.push(neon_json::field("skill_contract", neon_json::jstr("SKILL.md")));
+    ep.push(neon_json::field("run_output", neon_json::jstr("run-envelope.json")));
+    ep.push(neon_json::field("wayfinder_ingest", neon_json::jstr("run-envelope.json")));
+    ep.push(neon_json::field("distribution", neon_json::jstr("distribution.yaml")));
+    ep.push(neon_json::field("learning_ledger", neon_json::jstr("out/neon-genie/learning-ledger.jsonl")));
+    ep.push(neon_json::field("adrs", neon_json::jstr("docs/adr/")));
+    ep.push(neon_json::field("issue_templates", neon_json::jstr(".github/ISSUE_TEMPLATE/")));
+    ep.push(neon_json::field("contributing", neon_json::jstr("CONTRIBUTING.md")));
+    ep.push(neon_json::field("governance", neon_json::jstr("docs/GOVERNANCE.md")));
+
+    let mut inst: Vec<neon_json::Field> = Vec::new();
+    inst.push(neon_json::field("hub", neon_json::jstr("hermes skills install scrimshawlife-ctrl/NeonGenie/skills/neon-genie")));
+    inst.push(neon_json::field("local", neon_json::jstr("./install.sh")));
+
+    let mut fields: Vec<neon_json::Field> = Vec::new();
+    fields.push(neon_json::field("skill", neon_json::jstr("neon-genie")));
+    fields.push(neon_json::field("version", neon_json::jstr(version.as_str())));
+    fields.push(neon_json::field("authority", neon_json::jstr(authority.as_str())));
+    fields.push(neon_json::field("grants_execution", neon_json::jbool(false)));
+    fields.push(neon_json::field("claim_labels", str_arr_owned(&claim_labels)));
+    fields.push(neon_json::field("modes", str_arr_owned(&modes)));
+    fields.push(neon_json::field("profiles", str_arr_owned(&profiles)));
+    fields.push(neon_json::field("default_profiles", str_arr_owned(&default_profiles)));
+    fields.push(neon_json::field("packet_types", str_arr(packet_types)));
+    fields.push(neon_json::field("recipes", str_arr(recipes)));
+    fields.push(neon_json::field("gates", neon_json::Json::Arr(gates)));
+    fields.push(neon_json::field("cli_jobs", str_arr(jobs)));
+    fields.push(neon_json::field("runtime_features", neon_json::Json::Obj(rf)));
+    fields.push(neon_json::field("gates_registry", neon_json::jstr("references/gates.yaml")));
+    fields.push(neon_json::field("entry_points", neon_json::Json::Obj(ep)));
+    fields.push(neon_json::field("install", neon_json::Json::Obj(inst)));
+    neon_json::Json::Obj(fields)
+}
+
+fn main() {
+    if has_flag("-h") || has_flag("--help") {
+        println("usage: capabilities.py [-h] [--json] [--pretty]");
+        println("");
+        println("Emit Neon Genie capabilities");
+        println("");
+        println("options:");
+        println("  -h, --help  show this help message and exit");
+        println("  --json      JSON only (default)");
+        println("  --pretty    Human summary + JSON");
+        return;
+    }
+    let root = neon_fs::skill_root();
+    let cap = build_capabilities(root.as_str());
+    if has_flag("--pretty") {
+        let version = neon_json::as_str(&neon_json::json_get(&cap, "version"));
+        let authority = neon_json::as_str(&neon_json::json_get(&cap, "authority"));
+        print("neon-genie v");
+        print(version.as_str());
+        print(" · authority=");
+        println(authority.as_str());
+        let profiles = neon_json::arr_items(&neon_json::json_get(&cap, "profiles"));
+        let recipes = neon_json::arr_items(&neon_json::json_get(&cap, "recipes"));
+        print("profiles: ");
+        print(int_to_string(profiles.len() as i32));
+        print(" · recipes: ");
+        println(int_to_string(recipes.len() as i32));
+        let packets = json_string_list(&neon_json::json_get(&cap, "packet_types"));
+        print("packets: ");
+        println(neon_str::join_str(&packets, ", ").as_str());
+        println("run entry: run-envelope.json");
+        println("---");
+    }
+    println(neon_json::dumps_indent2(&cap).as_str());
+}

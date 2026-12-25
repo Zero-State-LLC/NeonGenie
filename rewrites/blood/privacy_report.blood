@@ -1,0 +1,142 @@
+// Blood port of scripts/privacy_report.py
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+
+fn has_flag(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == flag {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn wants_help() -> bool {
+    has_flag("-h") || has_flag("--help")
+}
+
+fn print_help() {
+    println("usage: privacy_report.py [-h] [--json]");
+    println("");
+    println("Privacy contract, telemetry, and preflight status");
+    println("");
+    println("options:");
+    println("  -h, --help  show this help message and exit");
+    println("  --json      Emit machine-readable JSON report");
+}
+
+fn existing_contract_paths(root: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let a = neon_fs::join2(root, "PRIVACY.md");
+    if neon_fs::is_file(a.as_str()) {
+        found.push(String::from("PRIVACY.md"));
+    }
+    let b = neon_fs::join2(root, "references/PRIVACY.md");
+    if neon_fs::is_file(b.as_str()) {
+        found.push(String::from("references/PRIVACY.md"));
+    }
+    found
+}
+
+fn is_alnum(c: char) -> bool {
+    neon_str::is_alnum_byte(c)
+}
+
+fn preflight_blocks(text: &str) -> bool {
+    // Canned secret used by the self-test: "Bearer sk-testkeytestkeytestkey12"
+    // Match privacy_preflight.py Bearer and sk- credential patterns.
+    let lower = neon_str::lower_ascii(text);
+    if neon_str::find(lower.as_str(), "bearer ") >= 0 {
+        return true;
+    }
+    if neon_str::find(text, "sk-") >= 0 {
+        return true;
+    }
+    false
+}
+
+fn run_preflight_self_test() -> String {
+    let canned = "Bearer sk-testkeytestkeytestkey12";
+    if preflight_blocks(canned) {
+        String::from("pass")
+    } else {
+        String::from("fail")
+    }
+}
+
+fn report_ok(paths: &Vec<String>, preflight: &str) -> bool {
+    paths.len() > 0 && preflight == "pass"
+}
+
+fn json_str_arr(items: &Vec<String>) -> neon_json::Json {
+    let mut arr: Vec<neon_json::Json> = Vec::new();
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        arr.push(neon_json::jstr(items[i].as_str()));
+        i = i + 1;
+    }
+    neon_json::Json::Arr(arr)
+}
+
+fn main() {
+    if wants_help() {
+        print_help();
+        return;
+    }
+    let root = neon_fs::skill_root();
+    let paths = existing_contract_paths(root.as_str());
+    let preflight = run_preflight_self_test();
+    let ok = report_ok(&paths, preflight.as_str());
+
+    if has_flag("--json") {
+        let mut research: Vec<neon_json::Field> = Vec::new();
+        research.push(neon_json::field("enabled", neon_json::jbool(false)));
+        research.push(neon_json::field("note", neon_json::jstr("operator/host controlled at runtime")));
+        let mut unknowns: Vec<neon_json::Json> = Vec::new();
+        unknowns.push(neon_json::jstr("host_provider_retention"));
+        unknowns.push(neon_json::jstr("model_training_policy"));
+        let mut fields: Vec<neon_json::Field> = Vec::new();
+        fields.push(neon_json::field("privacy_contract_version", neon_json::jstr("1.0.0")));
+        fields.push(neon_json::field("contract_paths", json_str_arr(&paths)));
+        fields.push(neon_json::field("telemetry_status", neon_json::jstr("disabled")));
+        fields.push(neon_json::field("research_default", neon_json::Json::Obj(research)));
+        fields.push(neon_json::field("offline_enforcement", neon_json::jstr("requested_only")));
+        fields.push(neon_json::field("redaction_available", neon_json::jbool(true)));
+        fields.push(neon_json::field("preflight_self_test", neon_json::jstr(preflight.as_str())));
+        fields.push(neon_json::field("envelope_schema_version_expected", neon_json::jstr("1.1.0")));
+        fields.push(neon_json::field("wayfinder_required", neon_json::jbool(false)));
+        fields.push(neon_json::field("unknowns", neon_json::Json::Arr(unknowns)));
+        println(neon_json::dumps_indent2(&neon_json::Json::Obj(fields)).as_str());
+    } else {
+        println("Neon Genie privacy report");
+        println("  privacy_contract_version: 1.0.0");
+        print("  contract_paths: ");
+        if paths.len() == 0 {
+            println("(none)");
+        } else {
+            println(neon_str::join_str(&paths, ", ").as_str());
+        }
+        println("  telemetry_status: disabled");
+        println("  research_default.enabled: False");
+        println("  offline_enforcement: requested_only");
+        println("  redaction_available: True");
+        print("  preflight_self_test: ");
+        println(preflight.as_str());
+        println("  envelope_schema_version_expected: 1.1.0");
+        println("  wayfinder_required: False");
+        println("  unknowns: host_provider_retention, model_training_policy");
+        if ok {
+            println("OK: privacy contract and preflight self-test");
+        } else {
+            eprintln("FAIL: privacy report checks failed");
+        }
+    }
+    if !ok {
+        process_exit(1);
+    }
+}

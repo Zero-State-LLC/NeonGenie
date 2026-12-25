@@ -1,0 +1,322 @@
+// Blood port of scripts/neon_genie.py
+// Dispatches to the unchanged Python packaging scripts, matching the original.
+mod neon_str;
+mod neon_fs;
+
+fn script_for(job: &str) -> &str {
+    if job == "doctor" { "doctor.py" }
+    else if job == "privacy" { "privacy_diagnostics.py" }
+    else if job == "check" { "validate_hermes_skill.py" }
+    else if job == "run" { "run_job.py" }
+    else if job == "wizard" { "wizard.py" }
+    else if job == "recipe" { "recipe_run.py" }
+    else if job == "route" { "route_profiles.py" }
+    else if job == "capabilities" { "capabilities.py" }
+    else if job == "validate" { "validate_packet.py" }
+    else if job == "receipt" { "build_receipt.py" }
+    else if job == "envelope" { "build_envelope.py" }
+    else if job == "eval" { "run_hermes_evals.py" }
+    else if job == "transcripts" { "check_transcripts.py" }
+    else if job == "learn" { "record_learning.py" }
+    else if job == "reconcile" { "reconcile_learning.py" }
+    else if job == "dist" { "distribution_spine.py" }
+    else if job == "behavioral" { "check_behavioral_invariants.py" }
+    else if job == "runtime" { "hermes_runtime_smoke.py" }
+    else if job == "release-check" { "release_check.py" }
+    else { "" }
+}
+
+fn desc_for(job: &str) -> &str {
+    if job == "doctor" { "Full smoke suite (start here after install)" }
+    else if job == "privacy" { "Show resolved repository privacy boundary (--json)" }
+    else if job == "check" { "Validate skill install and required files" }
+    else if job == "run" { "Operator run: brief/recipe → workspace + envelope" }
+    else if job == "wizard" { "Guided packaging: resolve plan or quick onboarding" }
+    else if job == "recipe" { "Run a named example end-to-end (--list / --name)" }
+    else if job == "route" { "Suggest profiles from text or a brief YAML" }
+    else if job == "capabilities" { "Machine-readable skill surface (--json)" }
+    else if job == "validate" { "Check packet JSON against a schema" }
+    else if job == "receipt" { "Build an advisory run receipt" }
+    else if job == "envelope" { "Build canonical run-envelope.json for a run dir" }
+    else if job == "eval" { "Run golden fail-closed gate tests" }
+    else if job == "transcripts" { "Check golden prose transcript structure" }
+    else if job == "learn" { "Append a PROPOSED outcome to a local ledger" }
+    else if job == "reconcile" { "Reconcile learning ledger entries to run_id envelopes" }
+    else if job == "dist" { "Verify/write Hub mirrors + package (distribution.yaml)" }
+    else if job == "behavioral" { "Semantic OPEN→SEAL behavioral suite" }
+    else if job == "runtime" { "Isolated hub-layout install smoke (+ optional --hermes)" }
+    else if job == "release-check" { "Pre-release version/changelog/dist gate" }
+    else { "" }
+}
+
+fn known_jobs_csv() -> &'static str {
+    "doctor, privacy, check, run, wizard, recipe, route, capabilities, validate, receipt, envelope, eval, transcripts, learn, reconcile, dist, behavioral, runtime, release-check"
+}
+
+fn top_help() {
+    println("Neon Genie CLI — packaging only · advisory only");
+    println("");
+    println("  python scripts/neon_genie.py do <job> [options]");
+    println("  python scripts/neon_genie.py help [job]");
+    println("");
+    println("Everyday jobs:");
+    println("  doctor       Full smoke suite (start here after install)");
+    println("  check        Validate skill install and required files");
+    println("  wizard       Guided packaging: resolve plan or quick onboarding");
+    println("  run          Operator run: brief/recipe → workspace + envelope");
+    println("  recipe       Run a named example end-to-end (--list / --name)");
+    println("  route        Suggest profiles from text or a brief YAML");
+    println("  validate     Check packet JSON against a schema");
+    println("  capabilities Machine-readable skill surface (--json)");
+    println("");
+    println("Verify / CI:");
+    println("  eval         Run golden fail-closed gate tests");
+    println("  transcripts  Check golden prose transcript structure");
+    println("  behavioral   Semantic OPEN→SEAL behavioral suite");
+    println("  runtime      Isolated hub-layout install smoke (+ optional --hermes)");
+    println("  dist         Verify/write Hub mirrors + package (distribution.yaml)");
+    println("  release-check Pre-release version/changelog/dist gate");
+    println("  privacy      Show resolved repository privacy boundary (--json)");
+    println("");
+    println("Outcomes:");
+    println("  receipt      Build an advisory run receipt");
+    println("  envelope     Build canonical run-envelope.json for a run dir");
+    println("  learn        Append a PROPOSED outcome to a local ledger");
+    println("  reconcile    Reconcile learning ledger entries to run_id envelopes");
+    println("");
+    println("Examples:");
+    println("  python scripts/neon_genie.py do doctor");
+    println("  python scripts/neon_genie.py do wizard --preset product-audit --print-only --json");
+    println("  python scripts/neon_genie.py do wizard --path quick --auto");
+    println("  python scripts/neon_genie.py do run --recipe product-audit --out out/neon-genie/demo");
+    println("  python scripts/neon_genie.py do run --brief examples/product-audit.brief.yaml --out out/neon-genie/demo");
+    println("  python scripts/neon_genie.py do capabilities --json");
+    println("  python scripts/neon_genie.py do recipe --list");
+    println("  python scripts/neon_genie.py do route --text \"zero capital first cash\" --json");
+    println("  python scripts/neon_genie.py do validate --packet p.json --type opportunity");
+    println("  python scripts/neon_genie.py do eval");
+    println("");
+    println("Hermes chat: load the skill and describe the job in plain language (see README).");
+    println("This CLI does not invent opportunities or grant execution authority.");
+}
+
+fn pad12(name: &str) -> String {
+    let mut o = String::from(name);
+    let mut n = name.len();
+    while n < 12 {
+        o.push_str(" ");
+        n = n + 1;
+    }
+    o
+}
+
+fn run_python_script(root: &str, script_name: &str, argv_from: i32) -> i32 {
+    let script = neon_fs::join2(neon_fs::join2(root, "scripts").as_str(), script_name);
+    if !neon_fs::is_file(script.as_str()) {
+        eprint("FAIL: missing script ");
+        eprintln(script.as_str());
+        return 1;
+    }
+    let py = neon_fs::python_exe();
+    let mut cmd = neon_str::cat4(neon_str::shell_quote(py.as_str()).as_str(), " ", neon_str::shell_quote(script.as_str()).as_str(), "");
+    let n = args_count();
+    let mut i = argv_from;
+    while i < n {
+        cmd = String::from(neon_str::cat3(cmd.as_str(), " ", neon_str::shell_quote(args_get(i)).as_str()).as_str());
+        i = i + 1;
+    }
+    let full = neon_str::cat3("cd ", neon_str::shell_quote(root).as_str(), " && ");
+    let full2 = neon_str::cat2(full.as_str(), cmd.as_str());
+    system(full2.as_str())
+}
+
+fn intent_help(root: &str, intent: &str) {
+    let script_name = script_for(intent);
+    if script_name.len() == 0 {
+        print("Unknown job: ");
+        println(intent);
+        print("Known: ");
+        println(known_jobs_csv());
+        return;
+    }
+    print("job: ");
+    println(intent);
+    println(desc_for(intent));
+    print("script: scripts/");
+    println(script_name);
+    println("");
+    let script = neon_fs::join2(neon_fs::join2(root, "scripts").as_str(), script_name);
+    let py = neon_fs::python_exe();
+    let out = neon_fs::tmp_path("help");
+    let cmd = neon_str::cat4(
+        neon_str::shell_quote(py.as_str()).as_str(),
+        " ",
+        neon_str::shell_quote(script.as_str()).as_str(),
+        " --help",
+    );
+    let full = neon_str::cat4("cd ", neon_str::shell_quote(root).as_str(), " && ", cmd.as_str());
+    let redir = neon_str::cat4(full.as_str(), " > ", neon_str::shell_quote(out.as_str()).as_str(), " 2>&1");
+    system(redir.as_str());
+    print(neon_fs::read_text(out.as_str()).as_str());
+    file_delete(out.as_str());
+}
+
+fn alias_intent(name: &str) -> &str {
+    if name == "validate-skill" { "check" }
+    else if name == "validate-packet" { "validate" }
+    else if name == "route-profiles" { "route" }
+    else if name == "build-receipt" { "receipt" }
+    else if name == "build-envelope" { "envelope" }
+    else if name == "run-evals" { "eval" }
+    else if name == "check-transcripts" { "transcripts" }
+    else if name == "record-learning" { "learn" }
+    else if name == "distribution" { "dist" }
+    else if name == "sync-dist" { "dist" }
+    else if name == "behavior" { "behavioral" }
+    else if name == "caps" { "capabilities" }
+    else if name == "product-audit" { "recipe" }
+    else if name == "zero-option" { "recipe" }
+    else if name == "fragmentation" { "recipe" }
+    else if name == "commercial" { "recipe" }
+    else if name == "audit" { "recipe" }
+    else if name == "agentic" { "recipe" }
+    else if name == "memetic" { "recipe" }
+    else if name == "evidence" { "recipe" }
+    else if name == "opportunity" { "recipe" }
+    else if name == "wizard-quick" { "wizard" }
+    else { "" }
+}
+
+fn print_aliases() {
+    println("  agentic → do recipe --name agentic");
+    println("  audit → do recipe --name audit");
+    println("  behavior → do behavioral --suite");
+    println("  build-envelope → do envelope");
+    println("  build-receipt → do receipt");
+    println("  caps → do capabilities --json");
+    println("  check-transcripts → do transcripts");
+    println("  commercial → do recipe --name commercial");
+    println("  distribution → do dist");
+    println("  evidence → do recipe --name evidence");
+    println("  fragmentation → do recipe --name fragmentation");
+    println("  memetic → do recipe --name memetic");
+    println("  opportunity → do recipe --name opportunity");
+    println("  product-audit → do recipe --name product-audit");
+    println("  record-learning → do learn");
+    println("  route-profiles → do route");
+    println("  run-evals → do eval");
+    println("  sync-dist → do dist write");
+    println("  validate-packet → do validate");
+    println("  validate-skill → do check");
+    println("  wizard-quick → do wizard --path quick --auto");
+    println("  zero-option → do recipe --name zero-option");
+}
+
+fn run_alias(root: &str, name: &str) -> i32 {
+    let intent = alias_intent(name);
+    let script = script_for(intent);
+    let py = neon_fs::python_exe();
+    let sp = neon_fs::join2(neon_fs::join2(root, "scripts").as_str(), script);
+    let mut cmd = neon_str::cat4(neon_str::shell_quote(py.as_str()).as_str(), " ", neon_str::shell_quote(sp.as_str()).as_str(), "");
+    if name == "sync-dist" {
+        cmd = String::from(neon_str::cat2(cmd.as_str(), " write").as_str());
+    } else if name == "behavior" {
+        cmd = String::from(neon_str::cat2(cmd.as_str(), " --suite").as_str());
+    } else if name == "caps" {
+        cmd = String::from(neon_str::cat2(cmd.as_str(), " --json").as_str());
+    } else if name == "product-audit" || name == "zero-option" || name == "fragmentation" || name == "commercial" || name == "audit" || name == "agentic" || name == "memetic" || name == "evidence" || name == "opportunity" {
+        cmd = String::from(neon_str::cat4(cmd.as_str(), " --name ", name, "").as_str());
+    } else if name == "wizard-quick" {
+        cmd = String::from(neon_str::cat2(cmd.as_str(), " --path quick --auto").as_str());
+    }
+    let n = args_count();
+    let mut i = 2;
+    while i < n {
+        cmd = String::from(neon_str::cat3(cmd.as_str(), " ", neon_str::shell_quote(args_get(i)).as_str()).as_str());
+        i = i + 1;
+    }
+    let full = neon_str::cat4("cd ", neon_str::shell_quote(root).as_str(), " && ", cmd.as_str());
+    system(full.as_str())
+}
+
+fn main() {
+    let root = neon_fs::skill_root();
+    let n = args_count();
+    if n <= 1 || ((args_get(1) == "-h" || args_get(1) == "--help" || args_get(1) == "help") && n == 2) {
+        top_help();
+        return;
+    }
+    if args_get(1) == "help" {
+        if n < 3 {
+            top_help();
+            return;
+        }
+        intent_help(root.as_str(), args_get(2));
+        return;
+    }
+    if args_get(1) == "aliases" {
+        print_aliases();
+        return;
+    }
+    if alias_intent(args_get(1)).len() > 0 {
+        let code = run_alias(root.as_str(), args_get(1));
+        if code != 0 {
+            process_exit(code);
+        }
+        return;
+    }
+    if args_get(1) != "do" {
+        eprint("Unknown command: ");
+        eprintln(args_get(1));
+        eprintln("Use: python scripts/neon_genie.py do <job> …");
+        eprintln("     python scripts/neon_genie.py help");
+        process_exit(2);
+    }
+    if n < 3 {
+        eprintln("usage: neon_genie.py do <job> [options]");
+        process_exit(2);
+    }
+    let intent = args_get(2);
+    if intent == "-h" || intent == "--help" {
+        top_help();
+        return;
+    }
+    if script_for(intent).len() == 0 {
+        eprint("Unknown job: ");
+        eprintln(intent);
+        eprint("Known: ");
+        eprintln(known_jobs_csv());
+        process_exit(2);
+    }
+    let mut help_rest = false;
+    let mut i = 3;
+    while i < n {
+        if args_get(i) == "-h" || args_get(i) == "--help" {
+            help_rest = true;
+        }
+        i = i + 1;
+    }
+    if help_rest {
+        intent_help(root.as_str(), intent);
+        return;
+    }
+    if intent == "behavioral" && n == 3 {
+        let script = neon_fs::join2(neon_fs::join2(root.as_str(), "scripts").as_str(), "check_behavioral_invariants.py");
+        let py = neon_fs::python_exe();
+        let cmd = neon_str::cat4(
+            "cd ",
+            neon_str::shell_quote(root.as_str()).as_str(),
+            " && ",
+            neon_str::cat4(neon_str::shell_quote(py.as_str()).as_str(), " ", neon_str::shell_quote(script.as_str()).as_str(), " --suite").as_str(),
+        );
+        let code = system(cmd.as_str());
+        if code != 0 {
+            process_exit(code);
+        }
+        return;
+    }
+    let code = run_python_script(root.as_str(), script_for(intent), 3);
+    if code != 0 {
+        process_exit(code);
+    }
+}

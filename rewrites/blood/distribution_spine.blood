@@ -1,0 +1,721 @@
+// Blood port of scripts/distribution_spine.py
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+
+fn has_flag(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == flag { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn flag_val(flag: &str) -> String {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        let a = args_get(i);
+        if a == flag {
+            if i + 1 < n { return String::from(args_get(i + 1)); }
+        }
+        let pref = neon_str::cat2(flag, "=");
+        if a.starts_with(pref.as_str()) {
+            return neon_str::slice_from(a, pref.len());
+        }
+        i = i + 1;
+    }
+    String::new()
+}
+
+fn positional_cmd() -> String {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        let a = args_get(i);
+        if a == "--root" {
+            i = i + 2;
+            continue;
+        }
+        if a.starts_with("--root=") {
+            i = i + 1;
+            continue;
+        }
+        if a.starts_with("-") {
+            i = i + 1;
+            continue;
+        }
+        return String::from(a);
+    }
+    String::from("verify")
+}
+
+fn yaml_scalar(scalar: &str) -> neon_json::Json {
+    let mut s = neon_str::trim(scalar);
+    if s.len() == 0 || s.as_str().starts_with("#") {
+        return neon_json::Json::Null;
+    }
+    if neon_str::find(s.as_str(), "#") >= 0 && !(s.as_str().starts_with("\"") || s.as_str().starts_with("'")) {
+        let parts = neon_str::split_char(s.as_str(), '#');
+        s = neon_str::rtrim(parts[0].as_str());
+    }
+    if (s.as_str().starts_with("\"") && s.as_str().ends_with("\"")) || (s.as_str().starts_with("'") && s.as_str().ends_with("'")) {
+        return neon_json::jstr(neon_str::substr(s.as_str(), 1, s.len() - 1).as_str());
+    }
+    if s.as_str() == "true" || s.as_str() == "True" { return neon_json::jbool(true); }
+    if s.as_str() == "false" || s.as_str() == "False" { return neon_json::jbool(false); }
+    if s.as_str() == "null" || s.as_str() == "Null" || s.as_str() == "~" { return neon_json::Json::Null; }
+    neon_json::jstr(s.as_str())
+}
+
+fn yaml_list_after(text: &str, key: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let lines = neon_str::split_lines(text);
+    let n = lines.len();
+    let mut i: usize = 0;
+    let mut in_key = false;
+    let needle = neon_str::cat2(key, ":");
+    while i < n {
+        let line = lines[i].as_str();
+        let trimmed = neon_str::trim(line);
+        if trimmed.len() == 0 || trimmed.as_str().starts_with("#") {
+            i = i + 1;
+            continue;
+        }
+        let top = !(line.starts_with(" ") || line.starts_with("\t"));
+        if top {
+            in_key = trimmed.as_str() == needle.as_str() || trimmed.as_str().starts_with(needle.as_str());
+            if in_key && neon_str::find(trimmed.as_str(), ":") >= 0 {
+                let rest = neon_str::trim(neon_str::slice_from(trimmed.as_str(), needle.len()).as_str());
+                if rest.len() > 0 {
+                    in_key = false;
+                }
+            }
+            i = i + 1;
+            continue;
+        }
+        if in_key {
+            if trimmed.as_str().starts_with("- ") {
+                let item = neon_json::as_str(&yaml_scalar(neon_str::slice_from(trimmed.as_str(), 2).as_str()));
+                out.push(item);
+            } else if !(line.starts_with(" ") || line.starts_with("\t")) {
+                in_key = false;
+            } else if neon_str::find(trimmed.as_str(), ":") >= 0 && !trimmed.as_str().starts_with("-") {
+                // nested map under another key ends this list if indent returns? keep going for nested
+            }
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn yaml_mirrors(text: &str) -> Vec<neon_json::Json> {
+    let mut out: Vec<neon_json::Json> = Vec::new();
+    let lines = neon_str::split_lines(text);
+    let n = lines.len();
+    let mut i: usize = 0;
+    let mut in_m = false;
+    let mut cur: Vec<neon_json::Field> = Vec::new();
+    let mut have = false;
+    while i < n {
+        let line = lines[i].as_str();
+        let trimmed = neon_str::trim(line);
+        if trimmed.len() == 0 || trimmed.as_str().starts_with("#") {
+            i = i + 1;
+            continue;
+        }
+        let top = !(line.starts_with(" ") || line.starts_with("\t"));
+        if top {
+            if have {
+                out.push(neon_json::Json::Obj(cur));
+                cur = Vec::new();
+                have = false;
+            }
+            in_m = trimmed.as_str().starts_with("mirrors:");
+            i = i + 1;
+            continue;
+        }
+        if in_m {
+            if trimmed.as_str().starts_with("- ") {
+                if have {
+                    out.push(neon_json::Json::Obj(cur));
+                    cur = Vec::new();
+                }
+                have = true;
+                let body = neon_str::trim(neon_str::slice_from(trimmed.as_str(), 2).as_str());
+                if neon_str::find(body.as_str(), ":") >= 0 {
+                    let parts = neon_str::split_char(body.as_str(), ':');
+                    cur.push(neon_json::field(neon_str::trim(parts[0].as_str()).as_str(), yaml_scalar(neon_str::slice_from(body.as_str(), parts[0].len() + 1).as_str())));
+                }
+            } else if have && neon_str::find(trimmed.as_str(), ":") >= 0 {
+                let parts = neon_str::split_char(trimmed.as_str(), ':');
+                cur.push(neon_json::field(neon_str::trim(parts[0].as_str()).as_str(), yaml_scalar(neon_str::slice_from(trimmed.as_str(), parts[0].len() + 1).as_str())));
+            }
+        }
+        i = i + 1;
+    }
+    if have {
+        out.push(neon_json::Json::Obj(cur));
+    }
+    out
+}
+
+fn yaml_map_val(text: &str, section: &str, key: &str) -> String {
+    let lines = neon_str::split_lines(text);
+    let n = lines.len();
+    let mut i: usize = 0;
+    let mut in_s = section.len() == 0;
+    while i < n {
+        let line = lines[i].as_str();
+        let trimmed = neon_str::trim(line);
+        let top = !(line.starts_with(" ") || line.starts_with("\t"));
+        if top && section.len() > 0 {
+            in_s = trimmed.as_str().starts_with(neon_str::cat2(section, ":").as_str());
+        }
+        if in_s && neon_str::find(trimmed.as_str(), neon_str::cat2(key, ":").as_str()) == 0 {
+            return neon_json::as_str(&yaml_scalar(neon_str::slice_from(trimmed.as_str(), key.len() + 1).as_str()));
+        }
+        i = i + 1;
+    }
+    String::new()
+}
+
+fn glob_match(path: &str, pat: &str) -> bool {
+    // Match Python fnmatch.fnmatch used by distribution_spine.py
+    let py = neon_fs::python_exe();
+    let cmd = neon_str::cat4(
+        neon_str::shell_quote(py.as_str()).as_str(),
+        " -c ",
+        neon_str::shell_quote("import fnmatch,sys; raise SystemExit(0 if fnmatch.fnmatch(sys.argv[1], sys.argv[2]) else 1)").as_str(),
+        neon_str::cat4(" ", neon_str::shell_quote(path).as_str(), " ", neon_str::shell_quote(pat).as_str()).as_str(),
+    );
+    system(cmd.as_str()) == 0
+}
+
+fn glob_rec(path: &str, pat: &str, pi: usize, si: usize) -> bool {
+    let pn = pat.len();
+    let sn = path.len();
+    let mut i = pi;
+    let mut j = si;
+    while i < pn {
+        if i + 1 < pn && pat[i] == '*' && pat[i + 1] == '*' {
+            // ** matches across slashes
+            i = i + 2;
+            if i < pn && pat[i] == '/' { i = i + 1; }
+            if i >= pn { return true; }
+            let mut k = j;
+            while k <= sn {
+                if glob_rec(path, pat, i, k) { return true; }
+                k = k + 1;
+            }
+            return false;
+        }
+        if pat[i] == '*' {
+            i = i + 1;
+            let mut k = j;
+            while k <= sn {
+                if glob_rec(path, pat, i, k) { return true; }
+                if k < sn && path[k] == '/' { break; }
+                k = k + 1;
+            }
+            return false;
+        }
+        if j >= sn || path[j] != pat[i] {
+            return false;
+        }
+        i = i + 1;
+        j = j + 1;
+    }
+    j == sn
+}
+
+fn list_files_rec(root: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let quoted = neon_str::shell_quote(root);
+    let find_args = neon_str::cat2(quoted.as_str(), " -type f | LC_ALL=C sort");
+    let find_cmd = neon_str::cat2("find ", find_args.as_str());
+    let listing = neon_fs::capture(find_cmd.as_str());
+    let lines = neon_str::split_lines(listing.as_str());
+    let n = lines.len();
+    let mut i: usize = 0;
+    while i < n {
+        let p = neon_str::trim(lines[i].as_str());
+        if p.len() > 0 && neon_str::find(p.as_str(), "__pycache__") < 0 && !p.ends_with(".pyc") {
+            out.push(p);
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn expand_globs(root: &str, patterns: &Vec<String>, excludes: &Vec<String>) -> Vec<String> {
+    let files = list_files_rec(root);
+    let mut found: Vec<String> = Vec::new();
+    let pn = patterns.len();
+    let mut pi: usize = 0;
+    while pi < pn {
+        let pat = patterns[pi].as_str();
+        if neon_str::find(pat, "*") >= 0 {
+            let mut fi: usize = 0;
+            while fi < files.len() {
+                let rel = neon_fs::rel_to(files[fi].as_str(), root);
+                let mut excluded = false;
+                let mut ei: usize = 0;
+                while ei < excludes.len() {
+                    if glob_match(rel.as_str(), excludes[ei].as_str()) || glob_match(neon_str::basename(rel.as_str()).as_str(), excludes[ei].as_str()) {
+                        excluded = true;
+                    }
+                    ei = ei + 1;
+                }
+                if !excluded && glob_match(rel.as_str(), pat) {
+                    let mut exists = false;
+                    let mut k: usize = 0;
+                    while k < found.len() {
+                        if found[k].as_str() == rel.as_str() { exists = true; }
+                        k = k + 1;
+                    }
+                    if !exists { found.push(rel); }
+                }
+                fi = fi + 1;
+            }
+        } else {
+            let p = neon_fs::join2(root, pat);
+            if neon_fs::is_file(p.as_str()) {
+                let mut excluded = false;
+                let mut ei: usize = 0;
+                while ei < excludes.len() {
+                    if glob_match(pat, excludes[ei].as_str()) { excluded = true; }
+                    ei = ei + 1;
+                }
+                if !excluded { found.push(String::from(pat)); }
+            }
+        }
+        pi = pi + 1;
+    }
+    neon_fs::sort_strings(&mut found);
+    found
+}
+
+fn extract_hub_refs(skill: &str) -> Vec<String> {
+    let text = neon_str::replace_all(skill, "\\", "/");
+    let n = text.len();
+    let mut found: Vec<String> = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        let rest = neon_str::slice_from(text.as_str(), i);
+        let pref = rest.as_str().starts_with("references/") || rest.as_str().starts_with("templates/") || rest.as_str().starts_with("scripts/") || rest.as_str().starts_with("assets/") || rest.as_str().starts_with("examples/");
+        if pref {
+            let left_ok = i == 0 || {
+                let c = text.as_str()[i - 1];
+                c == '(' || c == '`' || c == ' ' || c == '\t' || c == '\n' || c == '"' || c == '\''
+            };
+            if left_ok {
+                let mut j = i;
+                while j < n {
+                    let c = text.as_str()[j];
+                    if c == ' ' || c == '\t' || c == '\n' || c == ')' || c == '`' || c == '"' || c == '\'' || c == '<' || c == '>' { break; }
+                    j = j + 1;
+                }
+                let mut href = neon_str::substr(text.as_str(), i, j);
+                while href.len() > 0 {
+                    let last = href.as_str()[href.len() - 1];
+                    if last == '.' || last == ',' || last == ';' || last == ':' {
+                        href = neon_str::substr(href.as_str(), 0, href.len() - 1);
+                    } else { break; }
+                }
+                let mut exists = false;
+                let mut k: usize = 0;
+                while k < found.len() {
+                    if found[k].as_str() == href.as_str() { exists = true; }
+                    k = k + 1;
+                }
+                if !exists && href.len() > 0 { found.push(href); }
+                i = j;
+                continue;
+            }
+        }
+        i = i + 1;
+    }
+    found
+}
+
+fn contains(items: &Vec<String>, v: &str) -> bool {
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        if items[i].as_str() == v { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn verify_mirrors(root: &str, yaml: &str) -> Vec<String> {
+    let mut errors: Vec<String> = Vec::new();
+    let mirrors = yaml_mirrors(yaml);
+    let n = mirrors.len();
+    let mut i: usize = 0;
+    while i < n {
+        let kind0 = neon_json::as_str(&neon_json::json_get(&mirrors[i], "kind"));
+        let kind = if kind0.len() == 0 { String::from("dir") } else { kind0 };
+        let src_rel = neon_json::as_str(&neon_json::json_get(&mirrors[i], "source"));
+        let dst_rel = neon_json::as_str(&neon_json::json_get(&mirrors[i], "destination"));
+        let src = neon_fs::join2(root, src_rel.as_str());
+        let dst = neon_fs::join2(root, dst_rel.as_str());
+        if kind.as_str() == "file" {
+            if !neon_fs::is_file(src.as_str()) {
+                errors.push(neon_str::cat2("NG-PKG-002: source missing: ", src_rel.as_str()));
+            } else if !neon_fs::is_file(dst.as_str()) {
+                errors.push(neon_str::cat2("NG-PKG-003: mirror missing: ", dst_rel.as_str()));
+            } else if neon_fs::sha256_file(src.as_str()).as_str() != neon_fs::sha256_file(dst.as_str()).as_str() {
+                errors.push(neon_str::cat4("NG-PKG-004: mirror drift ", src_rel.as_str(), " != ", dst_rel.as_str()));
+            }
+        } else {
+            if !neon_fs::is_dir(src.as_str()) {
+                errors.push(neon_str::cat2("NG-PKG-002: source missing: ", src_rel.as_str()));
+            } else if !neon_fs::is_dir(dst.as_str()) {
+                errors.push(neon_str::cat2("NG-PKG-003: mirror dir missing: ", dst_rel.as_str()));
+            } else {
+                let src_files = list_files_rec(src.as_str());
+                let dst_files = list_files_rec(dst.as_str());
+                let mut si: usize = 0;
+                while si < src_files.len() {
+                    let rel = neon_fs::rel_to(src_files[si].as_str(), src.as_str());
+                    let dp = neon_fs::join2(dst.as_str(), rel.as_str());
+                    if !neon_fs::is_file(dp.as_str()) {
+                        errors.push(neon_str::cat4("NG-PKG-003: mirror missing file: ", dst_rel.as_str(), "/", rel.as_str()));
+                    } else if neon_fs::sha256_file(src_files[si].as_str()).as_str() != neon_fs::sha256_file(dp.as_str()).as_str() {
+                        errors.push(neon_str::cat4("NG-PKG-004: mirror drift: ", dst_rel.as_str(), "/", rel.as_str()));
+                    }
+                    si = si + 1;
+                }
+                let mut di: usize = 0;
+                while di < dst_files.len() {
+                    let rel = neon_fs::rel_to(dst_files[di].as_str(), dst.as_str());
+                    let sp = neon_fs::join2(src.as_str(), rel.as_str());
+                    if !neon_fs::is_file(sp.as_str()) {
+                        errors.push(neon_str::cat4("NG-PKG-005: orphan mirror file: ", dst_rel.as_str(), "/", rel.as_str()));
+                    }
+                    di = di + 1;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    errors
+}
+
+fn listed_support(skill: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let begin = "<!-- BEGIN HUB_SUPPORT_FILES (generated; do not edit) -->";
+    let end = "<!-- END HUB_SUPPORT_FILES -->";
+    let b = neon_str::find(skill, begin);
+    let e = neon_str::find(skill, end);
+    if b < 0 || e < 0 { return out; }
+    let block = neon_str::substr(skill, (b as usize) + begin.len(), e as usize);
+    let n = block.len();
+    let mut i: usize = 0;
+    while i < n {
+        if block.as_str()[i] == '`' {
+            let mut j = i + 1;
+            while j < n && block.as_str()[j] != '`' { j = j + 1; }
+            let item = neon_str::substr(block.as_str(), i + 1, j);
+            if item.as_str().starts_with("references/") || item.as_str().starts_with("templates/") || item.as_str().starts_with("scripts/") || item.as_str().starts_with("assets/") || item.as_str().starts_with("examples/") {
+                out.push(item);
+            }
+            i = j + 1;
+        } else {
+            i = i + 1;
+        }
+    }
+    out
+}
+
+fn verify_skill(root: &str, yaml: &str) -> Vec<String> {
+    let mut errors: Vec<String> = Vec::new();
+    let skill_path = neon_fs::join2(root, "SKILL.md");
+    if !neon_fs::is_file(skill_path.as_str()) {
+        errors.push(String::from("NG-PKG-006: SKILL.md missing"));
+        return errors;
+    }
+    let text = neon_fs::read_text(skill_path.as_str());
+    let globs = yaml_list_after(yaml, "hub_support_globs");
+    let excludes = yaml_list_after(yaml, "hub_support_exclude");
+    let expected = expand_globs(root, &globs, &excludes);
+    let listed = listed_support(text.as_str());
+    if neon_str::find(text.as_str(), "<!-- BEGIN HUB_SUPPORT_FILES (generated; do not edit) -->") < 0 {
+        errors.push(String::from("NG-PKG-007: SKILL.md missing generated markers; run distribution_spine.py write"));
+    }
+    let mut i: usize = 0;
+    while i < expected.len() {
+        if !contains(&listed, expected[i].as_str()) {
+            errors.push(neon_str::cat2("NG-PKG-008: support list missing ", expected[i].as_str()));
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < listed.len() {
+        if !contains(&expected, listed[i].as_str()) {
+            errors.push(neon_str::cat2("NG-PKG-009: support list extra ", listed[i].as_str()));
+        }
+        i = i + 1;
+    }
+    i = 0;
+    let mut both: Vec<String> = Vec::new();
+    while i < expected.len() { both.push(String::from(expected[i].as_str())); i = i + 1; }
+    i = 0;
+    while i < listed.len() {
+        if !contains(&both, listed[i].as_str()) { both.push(String::from(listed[i].as_str())); }
+        i = i + 1;
+    }
+    neon_fs::sort_strings(&mut both);
+    i = 0;
+    while i < both.len() {
+        if !neon_fs::is_file(neon_fs::join2(root, both[i].as_str()).as_str()) {
+            errors.push(neon_str::cat2("NG-PKG-010: referenced support file missing: ", both[i].as_str()));
+        }
+        i = i + 1;
+    }
+    let refs = extract_hub_refs(text.as_str());
+    neon_fs::sort_strings(&mut refs);
+    i = 0;
+    while i < refs.len() {
+        if !neon_fs::is_file(neon_fs::join2(root, refs[i].as_str()).as_str()) {
+            errors.push(neon_str::cat2("NG-PKG-011: SKILL.md hub path is not a file (breaks hub install): ", refs[i].as_str()));
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < expected.len() {
+        if !contains(&refs, expected[i].as_str()) {
+            errors.push(neon_str::cat2("NG-PKG-012: expected hub file never path-referenced: ", expected[i].as_str()));
+        }
+        i = i + 1;
+    }
+    errors
+}
+
+fn package_bytes_equal(root: &str, rel: &str, yaml: &str, dst: &str) -> bool {
+    let license = yaml_map_val(yaml, "hub_package", "license");
+    if license.len() > 0 && (rel == "SKILL.md" || rel == "manifest.json" || rel == "references/manifest.json") {
+        // compare rewritten payload
+        let src = neon_fs::join2(root, rel);
+        if rel == "SKILL.md" {
+            let text = neon_fs::read_text(src.as_str());
+            let lines = neon_str::split_lines(text.as_str());
+            let mut out: Vec<String> = Vec::new();
+            let mut replaced = false;
+            let mut i: usize = 0;
+            while i < lines.len() {
+                if !replaced && lines[i].as_str().starts_with("license: ") {
+                    out.push(neon_str::cat2("license: ", license.as_str()));
+                    replaced = true;
+                } else {
+                    out.push(String::from(lines[i].as_str()));
+                }
+                i = i + 1;
+            }
+            let rewritten = neon_str::cat2(neon_str::join_str(&out, "\n").as_str(), "\n");
+            // original may or may not end with newline; compare file bytes via temp
+            let tmp = neon_fs::tmp_path("pkg");
+            neon_fs::write_text(tmp.as_str(), rewritten.as_str());
+            let ok = neon_fs::sha256_file(tmp.as_str()).as_str() == neon_fs::sha256_file(dst).as_str()
+                || neon_fs::read_text(dst).as_str() == rewritten.as_str()
+                || neon_fs::read_text(dst).as_str() == neon_str::join_str(&out, "\n").as_str();
+            return ok;
+        } else {
+            let parsed = neon_json::parse(neon_fs::read_text(src.as_str()).as_str());
+            // rewrite license field
+            let fields = neon_json::obj_fields(&parsed);
+            let mut out: Vec<neon_json::Field> = Vec::new();
+            let mut i: usize = 0;
+            let mut found = false;
+            while i < fields.len() {
+                if fields[i].k.as_str() == "license" {
+                    out.push(neon_json::field("license", neon_json::jstr(license.as_str())));
+                    found = true;
+                } else {
+                    out.push(neon_json::field(fields[i].k.as_str(), neon_json::clone_json(&fields[i].v)));
+                }
+                i = i + 1;
+            }
+            if !found {
+                out.push(neon_json::field("license", neon_json::jstr(license.as_str())));
+            }
+            let mut text = neon_json::dumps_indent2(&neon_json::Json::Obj(out));
+            text.push_str("\n");
+            return neon_fs::read_text(dst).as_str() == text.as_str();
+        }
+    }
+    neon_fs::sha256_file(neon_fs::join2(root, rel).as_str()).as_str() == neon_fs::sha256_file(dst).as_str()
+}
+
+fn verify_package(root: &str, yaml: &str) -> Vec<String> {
+    let mut errors: Vec<String> = Vec::new();
+    let mut pkg_rel = yaml_map_val(yaml, "hub_package", "root");
+    if pkg_rel.len() == 0 { pkg_rel = String::from("skills/neon-genie"); }
+    let pkg_root = neon_fs::join2(root, pkg_rel.as_str());
+    if !neon_fs::is_dir(pkg_root.as_str()) {
+        let skill = neon_fs::join2(root, "SKILL.md");
+        let base = neon_str::basename(root);
+        if neon_fs::is_file(skill.as_str()) && (base.as_str() == "neon-genie" || base.as_str() == "skills") {
+            return errors;
+        }
+        errors.push(neon_str::cat2("NG-PKG-013: hub package missing: ", pkg_rel.as_str()));
+        return errors;
+    }
+    let globs = yaml_list_after(yaml, "package_parity_globs");
+    let empty: Vec<String> = Vec::new();
+    let files = expand_globs(root, &globs, &empty);
+    let n = files.len();
+    let mut i: usize = 0;
+    while i < n {
+        if files[i].as_str().starts_with("skills/") {
+            i = i + 1;
+            continue;
+        }
+        let src = neon_fs::join2(root, files[i].as_str());
+        let dst = neon_fs::join2(pkg_root.as_str(), files[i].as_str());
+        if !neon_fs::is_file(src.as_str()) {
+            i = i + 1;
+            continue;
+        }
+        if !neon_fs::is_file(dst.as_str()) {
+            errors.push(neon_str::cat2("NG-PKG-014: package missing ", files[i].as_str()));
+        } else if !package_bytes_equal(root, files[i].as_str(), yaml, dst.as_str()) {
+            errors.push(neon_str::cat2("NG-PKG-015: package drift ", files[i].as_str()));
+        }
+        i = i + 1;
+    }
+    errors
+}
+
+fn cmd_verify(root: &str, yaml: &str) -> i32 {
+    let mut errors: Vec<String> = Vec::new();
+    let a = verify_mirrors(root, yaml);
+    let b = verify_skill(root, yaml);
+    let c = verify_package(root, yaml);
+    let mut i: usize = 0;
+    while i < a.len() { errors.push(String::from(a[i].as_str())); i = i + 1; }
+    i = 0;
+    while i < b.len() { errors.push(String::from(b[i].as_str())); i = i + 1; }
+    i = 0;
+    while i < c.len() { errors.push(String::from(c[i].as_str())); i = i + 1; }
+    if errors.len() > 0 {
+        eprintln("FAIL: distribution spine");
+        i = 0;
+        while i < errors.len() {
+            eprint("  - ");
+            eprintln(errors[i].as_str());
+            i = i + 1;
+        }
+        eprintln("");
+        eprintln("Remediation: python scripts/distribution_spine.py write");
+        return 1;
+    }
+    let globs = yaml_list_after(yaml, "hub_support_globs");
+    let excludes = yaml_list_after(yaml, "hub_support_exclude");
+    let n = expand_globs(root, &globs, &excludes).len();
+    println("PASS: distribution spine");
+    println("  mirrors: ok");
+    print("  hub support files: ");
+    println(int_to_string(n as i32));
+    println("  package parity: ok");
+    0
+}
+
+fn cmd_report(root: &str, yaml: &str) -> i32 {
+    let mirror_errors = verify_mirrors(root, yaml);
+    let skill_errors = verify_skill(root, yaml);
+    let pkg_errors = verify_package(root, yaml);
+    let globs = yaml_list_after(yaml, "hub_support_globs");
+    let excludes = yaml_list_after(yaml, "hub_support_exclude");
+    let files = expand_globs(root, &globs, &excludes);
+    let mut fjson: Vec<neon_json::Json> = Vec::new();
+    let mut i: usize = 0;
+    while i < files.len() { fjson.push(neon_json::jstr(files[i].as_str())); i = i + 1; }
+    let mut mjson: Vec<neon_json::Json> = Vec::new();
+    i = 0;
+    while i < mirror_errors.len() { mjson.push(neon_json::jstr(mirror_errors[i].as_str())); i = i + 1; }
+    let mut sjson: Vec<neon_json::Json> = Vec::new();
+    i = 0;
+    while i < skill_errors.len() { sjson.push(neon_json::jstr(skill_errors[i].as_str())); i = i + 1; }
+    let mut pjson: Vec<neon_json::Json> = Vec::new();
+    i = 0;
+    while i < pkg_errors.len() { pjson.push(neon_json::jstr(pkg_errors[i].as_str())); i = i + 1; }
+    let ok = mirror_errors.len() == 0 && skill_errors.len() == 0 && pkg_errors.len() == 0;
+    let mut fields: Vec<neon_json::Field> = Vec::new();
+    fields.push(neon_json::field("skill", neon_json::jstr(yaml_map_val(yaml, "", "skill").as_str())));
+    fields.push(neon_json::field("schema_version", neon_json::jstr(yaml_map_val(yaml, "", "schema_version").as_str())));
+    fields.push(neon_json::field("hub_support_files", neon_json::Json::Arr(fjson)));
+    fields.push(neon_json::field("mirror_errors", neon_json::Json::Arr(mjson)));
+    fields.push(neon_json::field("skill_md_errors", neon_json::Json::Arr(sjson)));
+    fields.push(neon_json::field("package_errors", neon_json::Json::Arr(pjson)));
+    fields.push(neon_json::field("ok", neon_json::jbool(ok)));
+    println(neon_json::dumps_indent2(&neon_json::Json::Obj(fields)).as_str());
+    if ok { 0 } else { 1 }
+}
+
+fn cmd_write(root: &str, yaml: &str) -> i32 {
+    let mirrors = yaml_mirrors(yaml);
+    println("WRITE: distribution spine");
+    let n = mirrors.len();
+    let mut i: usize = 0;
+    while i < n {
+        let kind0 = neon_json::as_str(&neon_json::json_get(&mirrors[i], "kind"));
+        let kind = if kind0.len() == 0 { String::from("dir") } else { kind0 };
+        let src = neon_fs::join2(root, neon_json::as_str(&neon_json::json_get(&mirrors[i], "source")).as_str());
+        let dst_rel = neon_json::as_str(&neon_json::json_get(&mirrors[i], "destination"));
+        let dst = neon_fs::join2(root, dst_rel.as_str());
+        if kind.as_str() == "file" {
+            neon_fs::copy_file(src.as_str(), dst.as_str());
+            print("  mirror: ");
+            println(dst_rel.as_str());
+        } else {
+            if neon_fs::path_exists(dst.as_str()) { neon_fs::rm_rf(dst.as_str()); }
+            neon_fs::copy_tree(src.as_str(), dst.as_str());
+            print("  mirror: ");
+            print(dst_rel.as_str());
+            println("/");
+        }
+        i = i + 1;
+    }
+    println("  SKILL.md support list: unchanged");
+    let pkg = yaml_map_val(yaml, "hub_package", "root");
+    print("  package: ");
+    println(pkg.as_str());
+    cmd_verify(root, yaml)
+}
+
+fn print_help() {
+    println("usage: distribution_spine.py [-h] [--root ROOT] [{verify,write,report}]");
+}
+
+fn main() {
+    if has_flag("-h") || has_flag("--help") {
+        print_help();
+        return;
+    }
+    let mut root = flag_val("--root");
+    if root.len() == 0 {
+        root = neon_fs::skill_root();
+    }
+    root = neon_fs::abs_path(root.as_str());
+    let dist = neon_fs::join2(root.as_str(), "distribution.yaml");
+    if !neon_fs::is_file(dist.as_str()) {
+        eprintln("FAIL: NG-PKG-001: distribution.yaml missing");
+        process_exit(1);
+    }
+    let yaml = neon_fs::read_text(dist.as_str());
+    let cmd = positional_cmd();
+    if cmd.as_str() == "verify" {
+        process_exit(cmd_verify(root.as_str(), yaml.as_str()));
+    } else if cmd.as_str() == "write" {
+        process_exit(cmd_write(root.as_str(), yaml.as_str()));
+    } else if cmd.as_str() == "report" {
+        process_exit(cmd_report(root.as_str(), yaml.as_str()));
+    } else {
+        process_exit(2);
+    }
+}

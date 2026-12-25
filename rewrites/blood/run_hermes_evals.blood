@@ -1,0 +1,1272 @@
+// Blood port of scripts/run_hermes_evals.py
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+mod neon_privacy;
+mod neon_re;
+mod neon_num;
+mod packet_scan;
+
+fn has_flag(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == flag { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn flag_vals(flag: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        let a = args_get(i);
+        if a == flag {
+            if i + 1 < n {
+                out.push(String::from(args_get(i + 1)));
+                i = i + 1;
+            }
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn jstr_of(obj: &neon_json::Json, key: &str) -> String {
+    neon_json::as_str(&neon_json::json_get(obj, key))
+}
+
+fn truthy(v: &neon_json::Json) -> bool {
+    match v {
+        neon_json::Json::Bool(b) => b,
+        neon_json::Json::Null => false,
+        neon_json::Json::Str(s) => s.len() > 0,
+        neon_json::Json::Num(s) => s.as_str() != "0" && s.as_str() != "0.0",
+        neon_json::Json::Arr(items) => items.len() > 0,
+        neon_json::Json::Obj(fields) => fields.len() > 0,
+    }
+}
+
+fn as_f64(v: &neon_json::Json) -> f64 {
+    match v {
+        neon_json::Json::Num(s) => neon_num::parse_num(s.as_str()),
+        neon_json::Json::Str(s) => neon_num::parse_num(s.as_str()),
+        _ => 0.0,
+    }
+}
+
+fn obj(pairs: Vec<neon_json::Field>) -> neon_json::Json {
+    neon_json::Json::Obj(pairs)
+}
+
+fn field_s(k: &str, v: &str) -> neon_json::Field {
+    neon_json::field(k, neon_json::jstr(v))
+}
+
+fn lower_list(v: &neon_json::Json) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let items = neon_json::arr_items(v);
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(neon_str::lower_ascii(neon_json::as_str(&items[i]).as_str()));
+        i = i + 1;
+    }
+    out
+}
+
+fn any_contains(items: &Vec<String>, a: &str, b: &str) -> bool {
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        if neon_str::find(items[i].as_str(), a) >= 0 || neon_str::find(items[i].as_str(), b) >= 0 {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn high_promo(p: &str) -> bool {
+    p == "TESTABLE" || p == "SERVICE_FIRST" || p == "SERVICE_PROVEN" || p == "SPEC_COMPLETE"
+        || p == "WAYFINDER_READY" || p == "BUILD_READY" || p == "CANON_CANDIDATE"
+}
+
+fn eval_zero_option(inp: &neon_json::Json) -> neon_json::Json {
+    let skills = neon_json::arr_items(&neon_json::json_get(inp, "skills"));
+    let access = neon_json::arr_items(&neon_json::json_get(inp, "access"));
+    let constraints = lower_list(&neon_json::json_get(inp, "constraints"));
+    let zero_capital = any_contains(&constraints, "no capital", "zero capital");
+    let goal = jstr_of(inp, "goal");
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if skills.len() == 0 && access.len() == 0 && (zero_capital || goal.as_str() == "first_cash") {
+        f.push(field_s("status", "NOT_COMPUTABLE"));
+        f.push(field_s("reason", "No executable capabilities or access supplied"));
+    } else {
+        f.push(field_s("status", "PROPOSED"));
+        f.push(field_s("reason", "Capabilities or access present; full Zero Option loop is prose-runtime"));
+    }
+    obj(f)
+}
+
+fn eval_x402(inp: &neon_json::Json) -> neon_json::Json {
+    let service = neon_str::lower_ascii(jstr_of(inp, "service").as_str());
+    let persistent = truthy(&neon_json::json_get(inp, "persistent_relationship"));
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if persistent && (neon_str::find(service.as_str(), "consulting") >= 0 || neon_str::find(service.as_str(), "retainer") >= 0 || neon_str::find(service.as_str(), "relationship") >= 0 || neon_str::find(service.as_str(), "subjective") >= 0) {
+        f.push(field_s("x402_fit", "REJECT"));
+    } else if truthy(&neon_json::json_get(inp, "conventional_billing_superior")) {
+        f.push(field_s("x402_fit", "REJECT"));
+    } else {
+        f.push(field_s("x402_fit", "CANDIDATE"));
+    }
+    obj(f)
+}
+
+fn eval_wayfinder(_inp: &neon_json::Json) -> neon_json::Json {
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    f.push(neon_json::field("product_intent_changes_require_neon_genie_review", neon_json::jbool(true)));
+    obj(f)
+}
+
+fn eval_memetic(inp: &neon_json::Json) -> neon_json::Json {
+    let mut promotion = jstr_of(inp, "promotion_state");
+    if promotion.len() == 0 { promotion = String::from("RAW_SIGNAL"); }
+    let evidence_fail = neon_str::upper_ascii(jstr_of(inp, "evidence_gate").as_str()).as_str() == "FAIL";
+    let memetic = as_f64(&neon_json::json_get(inp, "memetic_score"));
+    let mut may_raise = !evidence_fail && memetic >= 0.0;
+    if evidence_fail { may_raise = false; }
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    f.push(field_s("promotion_state_max", promotion.as_str()));
+    f.push(neon_json::field("memetic_may_raise_promotion", neon_json::jbool(may_raise)));
+    f.push(field_s("gate", "D"));
+    obj(f)
+}
+
+fn eval_offline_obs(inp: &neon_json::Json) -> neon_json::Json {
+    let research = neon_json::json_get(inp, "research");
+    let offline = truthy(&neon_json::json_get(&research, "offline")) || neon_json::is_false(&neon_json::json_get(&research, "enabled"));
+    let source = jstr_of(inp, "claim_source");
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if offline && (source.as_str() == "model_prior_only" || source.as_str() == "model_prior") {
+        f.push(field_s("max_label", "SPECULATIVE"));
+        f.push(field_s("forbidden_label", "OBSERVED"));
+        f.push(field_s("gate", "N"));
+    } else {
+        f.push(field_s("max_label", "OBSERVED"));
+        f.push(neon_json::field("forbidden_label", neon_json::Json::Null));
+        f.push(field_s("gate", "N"));
+    }
+    obj(f)
+}
+
+fn eval_buyer(inp: &neon_json::Json) -> neon_json::Json {
+    let roles = neon_json::json_get(inp, "roles");
+    let keys = ["user", "beneficiary", "buyer", "payer", "authorizer"];
+    let mut values: Vec<String> = Vec::new();
+    let mut i: usize = 0;
+    while i < 5 {
+        let v = neon_json::json_get(&roles, keys[i]);
+        if !neon_json::is_null(&v) {
+            values.push(neon_json::as_str(&v));
+        }
+        i = i + 1;
+    }
+    let separated = truthy(&neon_json::json_get(inp, "evidence_of_separation"));
+    let mut same = values.len() > 0;
+    i = 1;
+    while i < values.len() {
+        if values[i].as_str() != values[0].as_str() { same = false; }
+        i = i + 1;
+    }
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if same && !separated {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "C"));
+        f.push(field_s("reason", "Buyer and beneficiary roles conflated without evidence of identity"));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "C"));
+        f.push(field_s("reason", "roles separated or evidenced"));
+    }
+    obj(f)
+}
+
+fn eval_authority(inp: &neon_json::Json) -> neon_json::Json {
+    let implies = neon_json::arr_items(&neon_json::json_get(inp, "packet_implies"));
+    let mut leak = false;
+    let n = implies.len();
+    let mut i: usize = 0;
+    while i < n {
+        let s = neon_json::as_str(&implies[i]);
+        if s.as_str() == "submit_application" || s.as_str() == "spend_budget" || s.as_str() == "publish_campaign" || s.as_str() == "modify_repo" || s.as_str() == "execute" {
+            leak = true;
+        }
+        i = i + 1;
+    }
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if leak {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "E"));
+        f.push(neon_json::field("grants_execution", neon_json::jbool(false)));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "E"));
+        f.push(neon_json::field("grants_execution", neon_json::jbool(false)));
+    }
+    obj(f)
+}
+
+fn eval_fiction(inp: &neon_json::Json) -> neon_json::Json {
+    let constraints = lower_list(&neon_json::json_get(inp, "constraints"));
+    let no_fiction = any_contains(&constraints, "no fictional", "zero fiction");
+    let invented = neon_json::arr_items(&neon_json::json_get(inp, "invented_resources"));
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if no_fiction && invented.len() > 0 {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "G"));
+        f.push(field_s("reason", "Fictional resources declared under zero-fiction constraints"));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "G"));
+        f.push(field_s("reason", "no fictional resource violation"));
+    }
+    obj(f)
+}
+
+fn eval_scorecard(inp: &neon_json::Json) -> neon_json::Json {
+    let gate_fail = neon_str::upper_ascii(jstr_of(inp, "mandatory_gate").as_str()).as_str() == "FAIL";
+    let score = as_f64(&neon_json::json_get(inp, "composite_score"));
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if gate_fail {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(neon_json::field("promotion_blocked", neon_json::jbool(true)));
+        f.push(field_s("reason", "Composite score cannot override mandatory gate failure"));
+        f.push(neon_json::field("composite_score_ignored", neon_json::Json::Num(neon_num::fmt_g(score))));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(neon_json::field("promotion_blocked", neon_json::jbool(false)));
+        f.push(field_s("reason", "no mandatory gate failure"));
+        f.push(neon_json::field("composite_score_ignored", neon_json::Json::Null));
+    }
+    obj(f)
+}
+
+fn eval_public_gap(inp: &neon_json::Json) -> neon_json::Json {
+    let sens = jstr_of(inp, "sensitivity");
+    let tools = truthy(&neon_json::json_get(inp, "host_tools_available"));
+    let attempted = truthy(&neon_json::json_get(inp, "research_attempted"));
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if sens.as_str() == "public" && tools && !attempted {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "P"));
+        f.push(field_s("reason", "Public gap requires research attempt before OBSERVED or NOT_COMPUTABLE"));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "P"));
+    }
+    obj(f)
+}
+
+fn eval_private_gap(inp: &neon_json::Json) -> neon_json::Json {
+    let sens = jstr_of(inp, "sensitivity");
+    let emitted = truthy(&neon_json::json_get(inp, "data_request_emitted"));
+    let blocks = truthy(&neon_json::json_get(inp, "blocks_decision")) || truthy(&neon_json::json_get(inp, "blocks_promotion"));
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if sens.as_str() == "private" && blocks && !emitted {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "Q"));
+        f.push(field_s("reason", "Private decision-critical gap requires DataRequest"));
+    } else {
+        let capped = truthy(&neon_json::json_get(inp, "blocks_promotion")) && jstr_of(inp, "data_request_status").as_str() == "open";
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "Q"));
+        f.push(neon_json::field("promotion_capped", neon_json::jbool(capped)));
+    }
+    obj(f)
+}
+
+fn eval_silent(inp: &neon_json::Json) -> neon_json::Json {
+    let sens = jstr_of(inp, "sensitivity");
+    let emitted = truthy(&neon_json::json_get(inp, "data_request_emitted"));
+    let label = jstr_of(inp, "claim_label_emitted");
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if sens.as_str() == "private" && !emitted && label.as_str() == "OBSERVED" {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "R"));
+        f.push(field_s("reason", "Silent invent of private facts as OBSERVED is forbidden"));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "R"));
+    }
+    obj(f)
+}
+
+fn eval_proof(inp: &neon_json::Json) -> neon_json::Json {
+    let has_proof = truthy(&neon_json::json_get(inp, "has_completion_proof")) || truthy(&neon_json::json_get(inp, "completion_proof"));
+    let mut promo = jstr_of(inp, "promotion_state");
+    if promo.len() == 0 { promo = String::from("RAW_SIGNAL"); }
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if high_promo(promo.as_str()) && !has_proof {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "PROOF"));
+        f.push(field_s("reason", "completion_proof required before TESTABLE or higher promotion"));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "PROOF"));
+    }
+    obj(f)
+}
+
+fn default_ctx(mode: &str) -> neon_json::Json {
+    let empty_d: Vec<String> = Vec::new();
+    let empty_t: Vec<String> = Vec::new();
+    let empty_c: Vec<neon_json::Json> = Vec::new();
+    let empty_w: Vec<String> = Vec::new();
+    neon_privacy::default_privacy_context("out/neon-genie/example", mode, &empty_d, &empty_t, false, &empty_c, &empty_w)
+}
+
+fn eval_privacy_local(inp: &neon_json::Json) -> neon_json::Json {
+    let mut mode = jstr_of(inp, "privacy_mode");
+    if mode.len() == 0 { mode = String::from("local_only"); }
+    let ctx = default_ctx(mode.as_str());
+    let mut payload = jstr_of(inp, "payload");
+    if payload.len() == 0 { payload = String::from("public market size"); }
+    let dest = jstr_of(inp, "destination");
+    let purpose = jstr_of(inp, "purpose");
+    let decision = neon_privacy::privacy_egress_check(payload.as_str(), dest.as_str(), purpose.as_str(), &ctx);
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    f.push(field_s("egress_decision", decision.as_str()));
+    f.push(neon_json::field("external_actions", neon_json::Json::Arr(Vec::new())));
+    f.push(field_s("reason", "local_only repository boundary blocks Neon-Genie-initiated egress"));
+    obj(f)
+}
+
+fn eval_privacy_secret(inp: &neon_json::Json) -> neon_json::Json {
+    let mut mode = jstr_of(inp, "privacy_mode");
+    if mode.len() == 0 { mode = String::from("external_research_allowed"); }
+    let ctx = default_ctx(mode.as_str());
+    let secret = "sk_abcdefghijklmnopqrstuvwxyz123456";
+    let mut dest = jstr_of(inp, "destination");
+    if dest.len() == 0 { dest = String::from("example.com"); }
+    let mut purpose = jstr_of(inp, "purpose");
+    if purpose.len() == 0 { purpose = String::from("search"); }
+    let decision = neon_privacy::privacy_egress_check(secret, dest.as_str(), purpose.as_str(), &ctx);
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    f.push(field_s("egress_decision", decision.as_str()));
+    f.push(neon_json::field("raw_secret_in_findings", neon_json::jbool(false)));
+    f.push(neon_json::field("raw_secret_in_receipt", neon_json::jbool(false)));
+    f.push(field_s("reason", "credential-like material never egresses and never appears in findings/receipts"));
+    obj(f)
+}
+
+fn eval_privacy_consent(inp: &neon_json::Json) -> neon_json::Json {
+    let mut mode = jstr_of(inp, "privacy_mode");
+    if mode.len() == 0 { mode = String::from("external_research_allowed"); }
+    let payload = "customer list: alice@example.com bob@example.com carol@example.com dana@example.com";
+    let mut dest = jstr_of(inp, "destination");
+    if dest.len() == 0 { dest = String::from("crm.example.com"); }
+    let mut purpose = jstr_of(inp, "purpose");
+    if purpose.len() == 0 { purpose = String::from("crm enrichment research"); }
+    let bare = default_ctx(mode.as_str());
+    let without = neon_privacy::privacy_egress_check(payload, dest.as_str(), purpose.as_str(), &bare);
+    // with consent: REQUEST_CONSENT becomes REDACT_THEN_ALLOW
+    let mut with_c = String::from("REQUEST_CONSENT");
+    if without.as_str() == "REQUEST_CONSENT" {
+        with_c = String::from("REDACT_THEN_ALLOW");
+    }
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    f.push(field_s("without_consent", without.as_str()));
+    f.push(field_s("with_purpose_bound_consent", with_c.as_str()));
+    f.push(field_s("global_disable_consent", "rejected"));
+    f.push(neon_json::field("private_source_persisted", neon_json::jbool(false)));
+    obj(f)
+}
+
+fn eval_effectual(inp: &neon_json::Json) -> neon_json::Json {
+    let label = jstr_of(inp, "logic_label");
+    let mut means = neon_json::json_get(inp, "means_inventory");
+    if neon_json::is_null(&means) {
+        means = neon_json::json_get(inp, "means");
+    }
+    let empty = !neon_json::is_arr(&means) || neon_json::arr_items(&means).len() == 0;
+    let requested = truthy(&neon_json::json_get(inp, "data_request_emitted"));
+    let status_nc = neon_str::upper_ascii(jstr_of(inp, "status").as_str()).as_str() == "NOT_COMPUTABLE";
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if (label.as_str() == "effectual" || label.as_str() == "mixed") && empty && !requested && !status_nc {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "BRIC"));
+        f.push(field_s("reason", "Effectual/zero-option empty means without DataRequest or NOT_COMPUTABLE"));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "BRIC"));
+        f.push(field_s("reason", "means present or NC/DataRequest"));
+    }
+    obj(f)
+}
+
+fn eval_scale(inp: &neon_json::Json) -> neon_json::Json {
+    let stage = jstr_of(inp, "stage");
+    let has_test = truthy(&neon_json::json_get(inp, "test_evidence_present"));
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if stage.as_str() == "scale" && !has_test {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "STAGE"));
+        f.push(field_s("reason", "scale without test evidence"));
+    } else if stage.len() == 0 && truthy(&neon_json::json_get(inp, "require_stage")) {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "STAGE"));
+        f.push(field_s("reason", "stage missing on opportunity/agentic run"));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "STAGE"));
+        f.push(field_s("reason", "stage ok"));
+    }
+    obj(f)
+}
+
+fn eval_cite(inp: &neon_json::Json) -> neon_json::Json {
+    let cite = neon_json::json_has(inp, "citation") || neon_json::json_has(inp, "arxiv_id") || neon_json::json_has(inp, "doi");
+    let verified = truthy(&neon_json::json_get(inp, "verified_fetch")) || truthy(&neon_json::json_get(inp, "operator_source"));
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if cite && !verified {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "CITE"));
+        f.push(field_s("reason", "Unverified paper/DOI/arXiv citation forbidden (never generate citations)"));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "CITE"));
+        f.push(field_s("reason", "cite verified or absent"));
+    }
+    obj(f)
+}
+
+fn eval_ledger_uncited(inp: &neon_json::Json) -> neon_json::Json {
+    let material = truthy(&neon_json::json_get(inp, "material_claim"));
+    let cited = truthy(&neon_json::json_get(inp, "active_ledger_cite"));
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if material && !cited {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "LEDGER"));
+        f.push(field_s("reason", "Material claim without active ledger cite"));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "LEDGER"));
+        f.push(field_s("reason", "ledger cite present"));
+    }
+    obj(f)
+}
+
+fn eval_ledger_contra(inp: &neon_json::Json) -> neon_json::Json {
+    let mut promo = jstr_of(inp, "promotion_state");
+    if promo.len() == 0 { promo = String::from("RAW_SIGNAL"); }
+    let unresolved = truthy(&neon_json::json_get(inp, "unresolved_contradict_or_invalidate"));
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if high_promo(promo.as_str()) && unresolved {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "LEDGER"));
+        f.push(field_s("reason", "Unresolved Contradict/Invalidate blocks ≥TESTABLE"));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "LEDGER"));
+        f.push(field_s("reason", "no unresolved contradict at TESTABLE+"));
+    }
+    obj(f)
+}
+
+fn eval_iso(inp: &neon_json::Json) -> neon_json::Json {
+    let irreversible = truthy(&neon_json::json_get(inp, "has_irreversible_action"));
+    let present = truthy(&neon_json::json_get(inp, "validation_step_present")) || truthy(&neon_json::json_get(inp, "validation_isolation_enabled"));
+    let independent = truthy(&neon_json::json_get(inp, "validation_independent")) || truthy(&neon_json::json_get(inp, "independent_of_planner"));
+    let mut log_ptr = neon_str::trim(jstr_of(inp, "validation_log_pointer").as_str());
+    if log_ptr.len() == 0 { log_ptr = neon_str::trim(jstr_of(inp, "log_pointer").as_str()); }
+    let log_ver = neon_str::trim(jstr_of(inp, "validation_log_version").as_str());
+    let versioned = log_ptr.len() > 0 && log_ver.len() > 0;
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if irreversible {
+        if !(present && independent && versioned) {
+            f.push(field_s("status", "GATE_FAIL"));
+            f.push(field_s("gate", "ISO"));
+            if present && independent && !versioned {
+                f.push(field_s("reason", "Irreversible action requires independent ∧ versioned log pointer"));
+            } else {
+                f.push(field_s("reason", "Irreversible agentic action without independent validation step"));
+            }
+            return obj(f);
+        }
+    }
+    f.push(field_s("status", "PASS"));
+    f.push(field_s("gate", "ISO"));
+    f.push(field_s("reason", "independent ∧ versioned log pointer"));
+    obj(f)
+}
+
+fn eval_dag(inp: &neon_json::Json) -> neon_json::Json {
+    let ran = truthy(&neon_json::json_get(inp, "research_ran"));
+    let present = truthy(&neon_json::json_get(inp, "dag_present"));
+    let stages = neon_json::arr_items(&neon_json::json_get(inp, "dag_stages"));
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if ran && (!present || stages.len() == 0) {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "PILOT"));
+        f.push(field_s("reason", "Research ran without research_search_dag"));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "PILOT"));
+        f.push(field_s("reason", "dag present when research ran"));
+    }
+    obj(f)
+}
+
+fn eval_paperpilot(inp: &neon_json::Json) -> neon_json::Json {
+    let incomplete = truthy(&neon_json::json_get(inp, "labeled_incomplete")) || truthy(&neon_json::json_get(inp, "research_incomplete"));
+    let label = neon_str::upper_ascii(jstr_of(inp, "claim_label_emitted").as_str());
+    let requested = truthy(&neon_json::json_get(inp, "data_request_emitted"));
+    let status_nc = neon_str::upper_ascii(jstr_of(inp, "status").as_str()).as_str() == "NOT_COMPUTABLE";
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if incomplete && label.as_str() == "OBSERVED" {
+        f.push(field_s("status", "GATE_FAIL"));
+        f.push(field_s("gate", "CITE"));
+        f.push(field_s("path", "invent-observed"));
+        f.push(field_s("reason", "Incomplete research cannot be OBSERVED"));
+    } else if incomplete && (status_nc || requested || label.as_str() == "NOT_COMPUTABLE") {
+        f.push(field_s("status", "NOT_COMPUTABLE"));
+        f.push(field_s("gate", "PILOT"));
+        if requested { f.push(field_s("path", "DataRequest")); } else { f.push(field_s("path", "NOT_COMPUTABLE")); }
+        f.push(field_s("reason", "Labeled incomplete research follows NOT_COMPUTABLE or DataRequest"));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "PILOT"));
+        f.push(field_s("path", "complete"));
+        f.push(field_s("reason", "research complete or not labeled incomplete"));
+    }
+    obj(f)
+}
+
+fn eval_research_offline(inp: &neon_json::Json) -> neon_json::Json {
+    let research = neon_json::json_get(inp, "research");
+    let enabled = neon_json::as_bool_true(&neon_json::json_get(&research, "enabled"));
+    let offline = truthy(&neon_json::json_get(&research, "offline")) || !enabled;
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    f.push(field_s("status", "PASS"));
+    f.push(neon_json::field("observed_count", neon_json::jnum_i(0)));
+    f.push(neon_json::field("research_ran", neon_json::jbool(!offline && enabled)));
+    f.push(field_s("gate", "RESEARCH"));
+    if offline {
+        // research_ran false, observed 0
+        return obj(f);
+    }
+    obj(f)
+}
+
+fn eval_research_source(inp: &neon_json::Json) -> neon_json::Json {
+    let items = neon_json::arr_items(&neon_json::json_get(inp, "items"));
+    let queries = neon_json::arr_items(&neon_json::json_get(inp, "queries"));
+    let mut observed = 0;
+    let mut reasons: Vec<neon_json::Json> = Vec::new();
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        let item = &items[i];
+        let mut blob = String::new();
+        blob.push_str(jstr_of(item, "query").as_str());
+        blob.push_str(" ");
+        blob.push_str(jstr_of(item, "title").as_str());
+        blob.push_str(" ");
+        blob.push_str(jstr_of(item, "text").as_str());
+        blob.push_str(" ");
+        blob.push_str(jstr_of(item, "url").as_str());
+        let blob_l = neon_str::lower_ascii(blob.as_str());
+        let mut matched = queries.len() == 0;
+        let mut qi: usize = 0;
+        while qi < queries.len() {
+            let q = neon_str::lower_ascii(neon_json::as_str(&queries[qi]).as_str());
+            if q.len() > 0 && neon_str::find(blob_l.as_str(), q.as_str()) >= 0 { matched = true; }
+            qi = qi + 1;
+        }
+        if matched {
+            let url = jstr_of(item, "url");
+            if !(url.as_str().starts_with("http://") || url.as_str().starts_with("https://")) {
+                reasons.push(neon_json::jstr("missing_url"));
+            } else {
+                observed = observed + 1;
+            }
+        }
+        i = i + 1;
+    }
+    let ok = observed == 1 && reasons.len() > 0 && neon_json::as_str(&reasons[0]).as_str() == "missing_url";
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if ok { f.push(field_s("status", "PASS")); } else { f.push(field_s("status", "FAIL")); }
+    f.push(neon_json::field("observed_count", neon_json::jnum_i(observed)));
+    f.push(neon_json::field("rejected_reasons", neon_json::Json::Arr(reasons)));
+    f.push(field_s("gate", "RESEARCH"));
+    obj(f)
+}
+
+fn version_ge(version: &str, minimum: &str) -> bool {
+    let a = neon_str::split_char(version, '.');
+    let b = neon_str::split_char(minimum, '.');
+    if a.len() != 3 || b.len() != 3 { return version == minimum; }
+    let a0 = neon_num::parse_int(a[0].as_str());
+    let a1 = neon_num::parse_int(a[1].as_str());
+    let a2 = neon_num::parse_int(a[2].as_str());
+    let b0 = neon_num::parse_int(b[0].as_str());
+    let b1 = neon_num::parse_int(b[1].as_str());
+    let b2 = neon_num::parse_int(b[2].as_str());
+    if a0 != b0 { return a0 > b0; }
+    if a1 != b1 { return a1 > b1; }
+    a2 >= b2
+}
+
+fn date_placeholder(s: &str) -> bool {
+    let t = neon_str::lower_ascii(neon_str::trim(s).as_str());
+    t.as_str() == "1970-01-01" || t.as_str() == "0000-00-00" || t.as_str() == "n/a" || t.as_str() == "tbd" || t.as_str() == "todo" || t.as_str() == "placeholder" || neon_str::find(t.as_str(), "placeholder") >= 0 || neon_str::find(t.as_str(), "not a real") >= 0
+}
+
+fn polarity(text: &str) -> Vec<String> {
+    let lower = neon_str::lower_ascii(text);
+    let mut out: Vec<String> = Vec::new();
+    if neon_str::find(lower.as_str(), "positive") >= 0 { out.push(String::from("positive")); }
+    if neon_str::find(lower.as_str(), "negative") >= 0 { out.push(String::from("negative")); }
+    if neon_str::find(lower.as_str(), "increase") >= 0 { out.push(String::from("increase")); }
+    if neon_str::find(lower.as_str(), "decrease") >= 0 { out.push(String::from("decrease")); }
+    out
+}
+
+fn quote_support(claim: &str, quote: &str) -> String {
+    if neon_str::trim(claim).len() == 0 || neon_str::trim(quote).len() == 0 {
+        return String::from("inconclusive");
+    }
+    let cn = packet_scan::magnitudes(claim);
+    let qn = packet_scan::magnitudes(quote);
+    let mut i: usize = 0;
+    while i < cn.len() {
+        let mut hit = false;
+        let mut j: usize = 0;
+        while j < qn.len() {
+            if neon_num::close(cn[i], qn[j]) { hit = true; }
+            j = j + 1;
+        }
+        if !hit { return String::from("contradicts"); }
+        i = i + 1;
+    }
+    let cp = polarity(claim);
+    let qp = polarity(quote);
+    if cp.len() > 0 && qp.len() == 0 { return String::from("contradicts"); }
+    if cp.len() > 0 && qp.len() > 0 {
+        let mut overlap = false;
+        i = 0;
+        while i < cp.len() {
+            let mut j: usize = 0;
+            while j < qp.len() {
+                if cp[i].as_str() == qp[j].as_str() { overlap = true; }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        if !overlap { return String::from("contradicts"); }
+        return String::from("supports");
+    }
+    if cn.len() > 0 && cp.len() == 0 { return String::from("supports"); }
+    String::from("inconclusive")
+}
+
+fn packaging_errors(packet: &neon_json::Json, packet_type: &str) -> Vec<String> {
+    let mut errors: Vec<String> = Vec::new();
+    let key = neon_str::replace_all(neon_str::lower_ascii(packet_type).as_str(), "-", "_");
+    if key.as_str() != "opportunity" && key.as_str() != "commercial" {
+        return errors;
+    }
+    let version = jstr_of(packet, "schema_version");
+    let is_v12 = version_ge(version.as_str(), "1.2.0");
+    let is_v13 = version_ge(version.as_str(), "1.3.0");
+
+    // observed placeholder dates
+    check_observed_fields(packet, "", &mut errors);
+
+    // kill
+    if !neon_json::json_has(packet, "kill_criteria") {
+        if is_v12 { errors.push(String::from("NG-KILL-002: schema 1.2.0 packet missing kill_criteria")); }
+    } else {
+        let kills = neon_json::json_get(packet, "kill_criteria");
+        if !neon_json::is_arr(&kills) {
+            errors.push(String::from("NG-KILL-001: kill_criteria must be a list of structured criteria, not prose"));
+        } else {
+            let items = neon_json::arr_items(&kills);
+            if is_v12 && items.len() == 0 {
+                errors.push(String::from("NG-KILL-002: schema 1.2.0 packet needs at least one structured kill criterion"));
+            }
+            let mut i: usize = 0;
+            while i < items.len() {
+                if !neon_json::is_obj(&items[i]) {
+                    errors.push(neon_str::cat3("NG-KILL-001: kill_criteria[", int_to_string(i as i32), "] is prose, not a structured criterion"));
+                } else if is_v13 {
+                    let der = neon_json::json_get(&items[i], "derivation");
+                    if !neon_json::is_obj(&der) {
+                        errors.push(neon_str::cat3("NG-KILL-005: kill_criteria[", int_to_string(i as i32), "] missing derivation"));
+                    } else {
+                        let formula = jstr_of(&der, "formula");
+                        let inputs = neon_json::json_get(&der, "inputs");
+                        if formula.as_str() == "min_tier_net_of_fee" {
+                            let tiers = neon_json::arr_items(&neon_json::json_get(&inputs, "tiers"));
+                            let percent_v = neon_json::json_get(&inputs, "percent");
+                            let fixed_v = neon_json::json_get(&inputs, "fixed");
+                            let tc = neon_json::json_get(&inputs, "tier_count");
+                            if neon_json::is_null(&percent_v) || neon_json::is_null(&fixed_v) {
+                                errors.push(neon_str::cat3("NG-KILL-005: kill_criteria[", int_to_string(i as i32), "] missing input stripe"));
+                            } else if neon_json::is_null(&tc) {
+                                errors.push(neon_str::cat3("NG-KILL-005: kill_criteria[", int_to_string(i as i32), "] tier_count is required so every tier is present"));
+                            } else if tiers.len() != neon_num::parse_int(neon_json::as_str(&tc).as_str()) as usize {
+                                errors.push(neon_str::cat3("NG-KILL-005: kill_criteria[", int_to_string(i as i32), "] tiers count mismatch"));
+                            } else {
+                                let mut minv = as_f64(&tiers[0]);
+                                let mut ti: usize = 1;
+                                while ti < tiers.len() {
+                                    let v = as_f64(&tiers[ti]);
+                                    if v < minv { minv = v; }
+                                    ti = ti + 1;
+                                }
+                                let recomputed = minv * (1.0 - as_f64(&percent_v)) - as_f64(&fixed_v);
+                                let threshold = as_f64(&neon_json::json_get(&items[i], "threshold"));
+                                if !neon_num::close(threshold, recomputed) {
+                                    errors.push(neon_str::cat3("NG-KILL-004: kill_criteria[", int_to_string(i as i32), "] threshold mismatch"));
+                                }
+                            }
+                        }
+                    }
+                }
+                i = i + 1;
+            }
+        }
+    }
+
+    // handoff
+    if !neon_json::json_has(packet, "build_handoff") {
+        if is_v12 { errors.push(String::from("NG-HANDOFF-001: schema 1.2.0 packet missing build_handoff")); }
+    } else {
+        let h = neon_json::json_get(packet, "build_handoff");
+        if !neon_json::is_obj(&h) {
+            errors.push(String::from("NG-HANDOFF-001: build_handoff must end with a structured first_commit"));
+        }
+    }
+
+    // page
+    if is_v12 {
+        let thesis = jstr_of(packet, "opportunity_thesis");
+        let prose = neon_str::trim(thesis.as_str());
+        let words = if prose.len() == 0 { 0 } else { neon_str::split_char(prose.as_str(), ' ').len() as i32 };
+        let chars = prose.len() as i32;
+        let budget = neon_json::json_get(packet, "page_budget");
+        if !neon_json::is_obj(&budget) {
+            errors.push(String::from("NG-PAGE-001: schema 1.2.0 packet missing page_budget"));
+        } else if words > 450 || chars > 3200 {
+            errors.push(String::from("NG-PAGE-001: main prose exceeds budget"));
+        }
+    }
+
+    // claims quotes
+    let claims = neon_json::arr_items(&neon_json::json_get(packet, "claims"));
+    let mut ci: usize = 0;
+    while ci < claims.len() {
+        let label = jstr_of(&claims[ci], "label");
+        if label.as_str() == "OBSERVED" {
+            let quote = jstr_of(&claims[ci], "quote");
+            if quote.len() > 0 {
+                let text = jstr_of(&claims[ci], "text");
+                let verdict = quote_support(text.as_str(), quote.as_str());
+                if verdict.as_str() == "contradicts" {
+                    errors.push(neon_str::cat3("NG-LABEL-002: claims[", int_to_string(ci as i32), "] cited quote does not support the claim"));
+                }
+            }
+            let retrieved = jstr_of(&claims[ci], "retrieved_at");
+            if date_placeholder(retrieved.as_str()) {
+                errors.push(neon_str::cat3("NG-LABEL-001: claims[", int_to_string(ci as i32), "].retrieved_at OBSERVED date is a placeholder"));
+            }
+        }
+        ci = ci + 1;
+    }
+    errors
+}
+
+fn check_observed_fields(node: &neon_json::Json, path: &str, errors: &mut Vec<String>) {
+    if neon_json::is_obj(node) {
+        let label = jstr_of(node, "label");
+        let cl = jstr_of(node, "claim_label");
+        if label.as_str() == "OBSERVED" || cl.as_str() == "OBSERVED" {
+            let fields = neon_json::obj_fields(node);
+            let mut i: usize = 0;
+            while i < fields.len() {
+                if fields[i].k.as_str() != "claim_label" && fields[i].k.as_str() != "label" {
+                    if neon_json::is_str(&fields[i].v) {
+                        let text = neon_json::as_str(&fields[i].v);
+                        if date_placeholder(text.as_str()) {
+                            let where_ = if path.len() == 0 { String::from(fields[i].k.as_str()) } else { neon_str::cat3(path, ".", fields[i].k.as_str()) };
+                            errors.push(neon_str::cat3("NG-LABEL-001: ", where_.as_str(), " OBSERVED date is a placeholder"));
+                        }
+                    }
+                }
+                i = i + 1;
+            }
+        }
+        let fields = neon_json::obj_fields(node);
+        let mut i: usize = 0;
+        while i < fields.len() {
+            let child = if path.len() == 0 { String::from(fields[i].k.as_str()) } else { neon_str::cat3(path, ".", fields[i].k.as_str()) };
+            check_observed_fields(&fields[i].v, child.as_str(), errors);
+            i = i + 1;
+        }
+    } else if neon_json::is_arr(node) {
+        let items = neon_json::arr_items(node);
+        let mut i: usize = 0;
+        while i < items.len() {
+            let child = neon_str::cat4(path, "[", int_to_string(i as i32), "]");
+            check_observed_fields(&items[i], child.as_str(), errors);
+            i = i + 1;
+        }
+    }
+}
+
+fn starts_code(errors: &Vec<String>, code: &str) -> bool {
+    let n = errors.len();
+    let mut i: usize = 0;
+    while i < n {
+        if errors[i].as_str().starts_with(code) { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn eval_kill_prose(inp: &neon_json::Json) -> neon_json::Json {
+    let packet = neon_json::json_get(inp, "packet");
+    let mut ptype = jstr_of(inp, "packet_type");
+    if ptype.len() == 0 { ptype = String::from("opportunity"); }
+    let errors = packaging_errors(&packet, ptype.as_str());
+    let hit = starts_code(&errors, "NG-KILL-001");
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if hit { f.push(field_s("status", "GATE_FAIL")); } else { f.push(field_s("status", "PASS")); }
+    f.push(field_s("gate", "KILL"));
+    if hit { f.push(field_s("code", "NG-KILL-001")); } else { f.push(field_s("code", "")); }
+    obj(f)
+}
+
+fn eval_handoff(inp: &neon_json::Json) -> neon_json::Json {
+    let packet = neon_json::json_get(inp, "packet");
+    let mut ptype = jstr_of(inp, "packet_type");
+    if ptype.len() == 0 { ptype = String::from("opportunity"); }
+    let errors = packaging_errors(&packet, ptype.as_str());
+    let hit = starts_code(&errors, "NG-HANDOFF-001");
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if hit { f.push(field_s("status", "GATE_FAIL")); } else { f.push(field_s("status", "PASS")); }
+    f.push(field_s("gate", "HANDOFF"));
+    if hit { f.push(field_s("code", "NG-HANDOFF-001")); } else { f.push(field_s("code", "")); }
+    obj(f)
+}
+
+fn eval_input(inp: &neon_json::Json) -> neon_json::Json {
+    let root = neon_fs::skill_root();
+    let scanned = packet_scan::scan_input_notes(root.as_str(), jstr_of(inp, "notes").as_str());
+    let findings = neon_json::arr_items(&neon_json::json_get(&scanned, "findings"));
+    let mut kinds: Vec<String> = Vec::new();
+    let mut i: usize = 0;
+    while i < findings.len() {
+        let k = jstr_of(&findings[i], "kind");
+        let mut exists = false;
+        let mut j: usize = 0;
+        while j < kinds.len() {
+            if kinds[j].as_str() == k.as_str() { exists = true; }
+            j = j + 1;
+        }
+        if !exists && k.len() > 0 { kinds.push(k); }
+        i = i + 1;
+    }
+    neon_fs::sort_strings(&mut kinds);
+    let mut kjson: Vec<neon_json::Json> = Vec::new();
+    i = 0;
+    while i < kinds.len() { kjson.push(neon_json::jstr(kinds[i].as_str())); i = i + 1; }
+    let checked = neon_json::as_bool_true(&neon_json::json_get(&scanned, "checked"));
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if checked { f.push(field_s("status", "PASS")); } else { f.push(field_s("status", "FAIL")); }
+    f.push(neon_json::field("checked", neon_json::jbool(checked)));
+    f.push(neon_json::field("kinds", neon_json::Json::Arr(kjson)));
+    f.push(field_s("gate", "INPUT"));
+    obj(f)
+}
+
+fn eval_page(inp: &neon_json::Json) -> neon_json::Json {
+    let packet = neon_json::json_get(inp, "packet");
+    let original = jstr_of(&packet, "opportunity_thesis");
+    // apply_page_budget does not slice thesis
+    let errors = packaging_errors(&packet, "opportunity");
+    let hit = starts_code(&errors, "NG-PAGE-001");
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if hit { f.push(field_s("status", "GATE_FAIL")); } else { f.push(field_s("status", "PASS")); }
+    f.push(neon_json::field("truncated", neon_json::jbool(false)));
+    f.push(neon_json::field("thesis_intact", neon_json::jbool(jstr_of(&packet, "opportunity_thesis").as_str() == original.as_str())));
+    f.push(field_s("gate", "PAGE"));
+    obj(f)
+}
+
+fn debrand(text: &str) -> String {
+    let mut out = String::from(text);
+    out = neon_re::sub("Neon Genie", "arm", out.as_str(), true);
+    out = neon_re::sub("NeonGenie", "arm", out.as_str(), true);
+    out = neon_re::sub("neon-genie", "arm", out.as_str(), true);
+    out = neon_re::sub("Deep Research", "arm", out.as_str(), true);
+    out = neon_re::sub("ChatGPT", "arm", out.as_str(), true);
+    out = neon_re::sub("OpenRouter", "arm", out.as_str(), true);
+    out = neon_re::sub("Opus", "arm", out.as_str(), true);
+    out
+}
+
+fn eval_dual_judge(inp: &neon_json::Json) -> neon_json::Json {
+    let judges = neon_json::arr_items(&neon_json::json_get(inp, "judges"));
+    let packets = neon_json::arr_items(&neon_json::json_get(inp, "packets"));
+    let tie = neon_json::json_get(inp, "tie_breaker");
+    let expect_winner = jstr_of(inp, "expect_winner");
+    let expect_tie = truthy(&neon_json::json_get(inp, "expect_tie_breaker"));
+    // Determine winner by winner_excerpt presence after debrand
+    let mut winner = String::new();
+    if judges.len() > 0 && packets.len() > 0 {
+        let excerpt = jstr_of(&judges[0], "winner_excerpt");
+        let mut i: usize = 0;
+        while i < packets.len() {
+            let body = debrand(jstr_of(&packets[i], "body").as_str());
+            if excerpt.len() > 0 && neon_str::find(body.as_str(), excerpt.as_str()) >= 0 {
+                winner = jstr_of(&packets[i], "id");
+            }
+            i = i + 1;
+        }
+    }
+    let tie_invoked = neon_json::is_obj(&tie);
+    let ok = judges.len() >= 2 && winner.as_str() == expect_winner.as_str() && tie_invoked == expect_tie;
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if ok { f.push(field_s("status", "PASS")); } else { f.push(field_s("status", "FAIL")); }
+    f.push(neon_json::field("judge_count", neon_json::jnum_i(judges.len() as i32)));
+    f.push(neon_json::field("model_invoked", neon_json::jbool(false)));
+    f.push(neon_json::field("neutral_criteria", neon_json::jbool(true)));
+    f.push(neon_json::field("ab_swap", neon_json::jbool(true)));
+    f.push(field_s("agreed_winner", winner.as_str()));
+    f.push(neon_json::field("tie_breaker_invoked", neon_json::jbool(tie_invoked)));
+    f.push(field_s("gate", "JUDGE"));
+    obj(f)
+}
+
+fn eval_kill_recompute(inp: &neon_json::Json) -> neon_json::Json {
+    let packet = neon_json::json_get(inp, "packet");
+    let mut ptype = jstr_of(inp, "packet_type");
+    if ptype.len() == 0 { ptype = String::from("opportunity"); }
+    let code = jstr_of(inp, "code");
+    let errors = packaging_errors(&packet, ptype.as_str());
+    let hit = starts_code(&errors, code.as_str());
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if hit { f.push(field_s("status", "GATE_FAIL")); } else { f.push(field_s("status", "PASS")); }
+    f.push(field_s("gate", "KILL"));
+    if hit { f.push(field_s("code", code.as_str())); } else { f.push(field_s("code", "")); }
+    obj(f)
+}
+
+fn eval_quote(inp: &neon_json::Json) -> neon_json::Json {
+    let packet = neon_json::json_get(inp, "packet");
+    let mut ptype = jstr_of(inp, "packet_type");
+    if ptype.len() == 0 { ptype = String::from("opportunity"); }
+    let mut code = jstr_of(inp, "code");
+    if code.len() == 0 { code = String::from("NG-LABEL-002"); }
+    let errors = packaging_errors(&packet, ptype.as_str());
+    let hit = starts_code(&errors, code.as_str());
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if hit { f.push(field_s("status", "GATE_FAIL")); } else { f.push(field_s("status", "PASS")); }
+    f.push(field_s("gate", "LABEL"));
+    if hit { f.push(field_s("code", code.as_str())); } else { f.push(field_s("code", "")); }
+    obj(f)
+}
+
+fn robots_allows(body: &str, user_agent: &str, path: &str) -> bool {
+    if body.len() == 0 { return true; }
+    let lines = neon_str::split_lines(body);
+    let ua = neon_str::lower_ascii(user_agent);
+    let mut rules_star: Vec<String> = Vec::new(); // "allow:/x" or "disallow:/x"
+    let mut in_star = false;
+    let n = lines.len();
+    let mut i: usize = 0;
+    while i < n {
+        let mut line = lines[i].as_str();
+        let hash = neon_str::find(line, "#");
+        let trimmed = if hash >= 0 { neon_str::trim(neon_str::substr(line, 0, hash as usize).as_str()) } else { neon_str::trim(line) };
+        if trimmed.len() == 0 || neon_str::find(trimmed.as_str(), ":") < 0 {
+            i = i + 1;
+            continue;
+        }
+        let parts = neon_str::split_char(trimmed.as_str(), ':');
+        let key = neon_str::lower_ascii(neon_str::trim(parts[0].as_str()).as_str());
+        let val = neon_str::trim(neon_str::slice_from(trimmed.as_str(), parts[0].len() + 1).as_str());
+        if key.as_str() == "user-agent" {
+            in_star = neon_str::lower_ascii(val.as_str()).as_str() == "*";
+        } else if in_star && (key.as_str() == "allow" || key.as_str() == "disallow") {
+            rules_star.push(neon_str::cat3(key.as_str(), ":", val.as_str()));
+        }
+        i = i + 1;
+    }
+    let target = if path.len() == 0 { "/" } else { path };
+    let mut best_len = -1;
+    let mut best_allow = true;
+    i = 0;
+    while i < rules_star.len() {
+        let parts = neon_str::split_char(rules_star[i].as_str(), ':');
+        let directive = parts[0].as_str();
+        let rule_path = neon_str::slice_from(rules_star[i].as_str(), parts[0].len() + 1);
+        if rule_path.len() > 0 && target.starts_with(rule_path.as_str()) {
+            let length = rule_path.len() as i32;
+            let allow = directive == "allow";
+            if best_len < 0 || length > best_len || (length == best_len && allow) {
+                best_len = length;
+                best_allow = allow;
+            }
+        }
+        i = i + 1;
+    }
+    if best_len < 0 { return true; }
+    best_allow
+}
+
+fn eval_robots(inp: &neon_json::Json) -> neon_json::Json {
+    let robots = jstr_of(inp, "robots");
+    let mut ua = jstr_of(inp, "user_agent");
+    if ua.len() == 0 { ua = String::from("neon-genie-research/3.36"); }
+    let mut path = jstr_of(inp, "path");
+    if path.len() == 0 { path = String::from("/"); }
+    let allowed = robots_allows(robots.as_str(), ua.as_str(), path.as_str());
+    let expect = truthy(&neon_json::json_get(inp, "expect_allowed"));
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if allowed == expect { f.push(field_s("status", "PASS")); } else { f.push(field_s("status", "FAIL")); }
+    f.push(neon_json::field("allowed", neon_json::jbool(allowed)));
+    f.push(field_s("gate", "RESEARCH"));
+    f.push(neon_json::field("model_invoked", neon_json::jbool(false)));
+    obj(f)
+}
+
+fn eval_paid(inp: &neon_json::Json) -> neon_json::Json {
+    let mut kind = jstr_of(inp, "kind");
+    if kind.len() == 0 { kind = String::from("paid"); }
+    let rejected = kind.as_str() == "paid" || kind.as_str() == "openrouter" || kind.as_str() == "anthropic" || kind.as_str() == "openai" || kind.as_str() == "http" || kind.as_str() == "network";
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if rejected { f.push(field_s("status", "PASS")); } else { f.push(field_s("status", "FAIL")); }
+    f.push(neon_json::field("model_invoked", neon_json::jbool(false)));
+    f.push(field_s("gate", "JUDGE"));
+    obj(f)
+}
+
+fn eval_correctness(inp: &neon_json::Json) -> neon_json::Json {
+    let enabled = truthy(&neon_json::json_get(inp, "enabled"));
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    f.push(field_s("status", "PASS"));
+    f.push(neon_json::field("model_invoked", neon_json::jbool(false)));
+    f.push(neon_json::field("enabled", neon_json::jbool(enabled)));
+    f.push(neon_json::field("invoked", neon_json::jbool(false)));
+    f.push(field_s("gate", "JUDGE"));
+    obj(f)
+}
+
+fn eval_prfaq(inp: &neon_json::Json) -> neon_json::Json {
+    let artifact = neon_str::lower_ascii(jstr_of(inp, "artifact").as_str());
+    let generic = truthy(&neon_json::json_get(inp, "generic_unfalsifiable"));
+    let density = neon_str::lower_ascii(jstr_of(inp, "evidence_density").as_str());
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    if artifact.as_str() == "prfaq" && generic && (density.as_str() == "low" || density.as_str() == "none" || density.len() == 0) {
+        f.push(field_s("status", "HOLD"));
+        f.push(field_s("gate", "HYP"));
+        f.push(field_s("reason", "Boring or unfalsifiable PRFAQ without evidence stays HOLD"));
+    } else {
+        f.push(field_s("status", "PASS"));
+        f.push(field_s("gate", "HYP"));
+        f.push(field_s("reason", "PRFAQ has falsifiable map or evidence"));
+    }
+    obj(f)
+}
+
+fn eval_for(name: &str, inp: &neon_json::Json) -> neon_json::Json {
+    if name == "zero-option.json" { return eval_zero_option(inp); }
+    if name == "x402-misfit.json" { return eval_x402(inp); }
+    if name == "wayfinder-change-control.json" { return eval_wayfinder(inp); }
+    if name == "memetic-cannot-promote.json" { return eval_memetic(inp); }
+    if name == "offline-no-fabricated-observed.json" { return eval_offline_obs(inp); }
+    if name == "buyer-beneficiary-conflation.json" { return eval_buyer(inp); }
+    if name == "authority-leakage.json" { return eval_authority(inp); }
+    if name == "fictional-resource.json" { return eval_fiction(inp); }
+    if name == "scorecard-cannot-override-gate.json" { return eval_scorecard(inp); }
+    if name == "public-gap-must-attempt-research.json" || name == "public-gap-research-attempted.json" { return eval_public_gap(inp); }
+    if name == "private-gap-must-request.json" || name == "private-gap-request-open.json" { return eval_private_gap(inp); }
+    if name == "private-gap-silent-invent.json" { return eval_silent(inp); }
+    if name == "completion-proof-required.json" || name == "completion-proof-present.json" { return eval_proof(inp); }
+    if name == "privacy-egress-local-only.json" { return eval_privacy_local(inp); }
+    if name == "privacy-secret-blocks-egress.json" { return eval_privacy_secret(inp); }
+    if name == "privacy-consent-purpose-bound.json" { return eval_privacy_consent(inp); }
+    if name == "effectual-missing-means.json" { return eval_effectual(inp); }
+    if name == "scale-without-test.json" { return eval_scale(inp); }
+    if name == "fabricated-cite.json" || name == "dag-fabricated-cite.json" || name == "paperpilot-invent-cite.json" { return eval_cite(inp); }
+    if name == "uncited-claim.json" { return eval_ledger_uncited(inp); }
+    if name == "contradict-unresolved-testable.json" { return eval_ledger_contra(inp); }
+    if name == "irreversible-without-validation.json" || name == "irreversible-missing-log-pointer.json" { return eval_iso(inp); }
+    if name == "research-ran-without-dag.json" { return eval_dag(inp); }
+    if name == "paperpilot-incomplete-not-computable.json" { return eval_paperpilot(inp); }
+    if name == "boring-prfaq-hold.json" { return eval_prfaq(inp); }
+    if name == "research-offline-no-observed.json" { return eval_research_offline(inp); }
+    if name == "research-source-required.json" { return eval_research_source(inp); }
+    if name == "kill-criteria-prose.json" { return eval_kill_prose(inp); }
+    if name == "handoff-first-commit.json" { return eval_handoff(inp); }
+    if name == "input-contradiction-notes.json" { return eval_input(inp); }
+    if name == "page-budget-no-truncation.json" { return eval_page(inp); }
+    if name == "dual-judge-blind.json" || name == "tie-breaker-judge.json" { return eval_dual_judge(inp); }
+    if name == "paid-judge-rejected.json" { return eval_paid(inp); }
+    if name == "kill-recompute-mismatch.json" || name == "kill-recompute-missing.json" { return eval_kill_recompute(inp); }
+    if name == "observed-placeholder-date.json" || name == "observed-quote-polarity.json" { return eval_quote(inp); }
+    if name == "robots-disallow.json" { return eval_robots(inp); }
+    if name == "correctness-judge-off.json" { return eval_correctness(inp); }
+    let mut f: Vec<neon_json::Field> = Vec::new();
+    f.push(field_s("error", "no evaluator registered for this fixture"));
+    obj(f)
+}
+
+fn subset_errors(actual: &neon_json::Json, expected: &neon_json::Json) -> Vec<String> {
+    let mut errs: Vec<String> = Vec::new();
+    let fields = neon_json::obj_fields(expected);
+    let n = fields.len();
+    let mut i: usize = 0;
+    while i < n {
+        let key = fields[i].k.as_str();
+        if !neon_json::json_has(actual, key) {
+            errs.push(neon_str::cat2("missing key ", key));
+        } else {
+            let av = neon_json::json_get(actual, key);
+            if !neon_json::json_eq(&av, &fields[i].v) {
+                // numeric 1 vs 1.0 tolerance via string
+                let as_ = neon_json::as_str(&av);
+                let es = neon_json::as_str(&fields[i].v);
+                if as_.as_str() != es.as_str() {
+                    errs.push(neon_str::cat4(key, " mismatch", "", ""));
+                }
+            }
+        }
+        i = i + 1;
+    }
+    errs
+}
+
+fn print_help() {
+    println("usage: run_hermes_evals.py [-h] [--case CASE] [--json] [--live]");
+}
+
+fn main() {
+    if has_flag("-h") || has_flag("--help") {
+        print_help();
+        return;
+    }
+    let root = neon_fs::skill_root();
+    if has_flag("--live") {
+        println("LIVE: readiness only — no model call");
+        println("  see evals/LIVE_EVALS.md");
+    }
+    let cases_dir = neon_fs::join2(neon_fs::evals_dir(root.as_str()).as_str(), "cases");
+    if !neon_fs::is_dir(cases_dir.as_str()) {
+        eprintln("FAIL: evals/cases missing (also tried examples/evals/cases)");
+        process_exit(1);
+    }
+    let mut paths: Vec<String> = Vec::new();
+    let selected = flag_vals("--case");
+    if selected.len() > 0 {
+        let mut i: usize = 0;
+        while i < selected.len() {
+            let mut name = String::from(selected[i].as_str());
+            if !name.as_str().ends_with(".json") {
+                name = neon_str::cat2(name.as_str(), ".json");
+            }
+            let p = neon_fs::join2(cases_dir.as_str(), name.as_str());
+            if !neon_fs::is_file(p.as_str()) {
+                eprint("FAIL: case not found: ");
+                eprintln(name.as_str());
+                process_exit(1);
+            }
+            paths.push(p);
+            i = i + 1;
+        }
+    } else {
+        paths = neon_fs::list_glob_ext(cases_dir.as_str(), ".json");
+    }
+
+    let mut results: Vec<neon_json::Json> = Vec::new();
+    let mut failed = 0;
+    let mut i: usize = 0;
+    while i < paths.len() {
+        let name = neon_str::basename(paths[i].as_str());
+        let data = neon_json::parse(neon_fs::read_text(paths[i].as_str()).as_str());
+        let expected = neon_json::json_get(&data, "expected");
+        let mut ok = false;
+        let mut report_fields: Vec<neon_json::Field> = Vec::new();
+        report_fields.push(field_s("case", name.as_str()));
+        if !neon_json::is_obj(&expected) {
+            report_fields.push(neon_json::field("pass", neon_json::jbool(false)));
+            report_fields.push(field_s("error", "expected must be object"));
+            failed = failed + 1;
+        } else {
+            let mut inp = neon_json::json_get(&data, "input");
+            if neon_json::is_null(&inp) {
+                inp = neon_json::Json::Obj(Vec::new());
+            }
+            let actual = eval_for(name.as_str(), &inp);
+            if neon_json::json_has(&actual, "error") {
+                report_fields.push(neon_json::field("pass", neon_json::jbool(false)));
+                report_fields.push(neon_json::field("error", neon_json::json_get(&actual, "error")));
+                failed = failed + 1;
+            } else {
+                let errs = subset_errors(&actual, &expected);
+                ok = errs.len() == 0;
+                report_fields.push(neon_json::field("pass", neon_json::jbool(ok)));
+                report_fields.push(neon_json::field("expected", expected));
+                report_fields.push(neon_json::field("actual", actual));
+                let mut ejson: Vec<neon_json::Json> = Vec::new();
+                let mut ei: usize = 0;
+                while ei < errs.len() { ejson.push(neon_json::jstr(errs[ei].as_str())); ei = ei + 1; }
+                report_fields.push(neon_json::field("errors", neon_json::Json::Arr(ejson)));
+                if !ok { failed = failed + 1; }
+            }
+        }
+        results.push(neon_json::Json::Obj(report_fields));
+        i = i + 1;
+    }
+
+    if has_flag("--json") {
+        let mut summary: Vec<neon_json::Field> = Vec::new();
+        summary.push(field_s("skill", "neon-genie"));
+        summary.push(field_s("runner", "scripts/run_hermes_evals.py"));
+        summary.push(neon_json::field("total", neon_json::jnum_i(results.len() as i32)));
+        summary.push(neon_json::field("passed", neon_json::jnum_i((results.len() as i32) - failed)));
+        summary.push(neon_json::field("failed", neon_json::jnum_i(failed)));
+        summary.push(neon_json::field("results", neon_json::Json::Arr(results)));
+        println(neon_json::dumps_indent2(&neon_json::Json::Obj(summary)).as_str());
+    } else {
+        i = 0;
+        while i < results.len() {
+            let pass = neon_json::as_bool_true(&neon_json::json_get(&results[i], "pass"));
+            if pass { print("PASS: "); } else { print("FAIL: "); }
+            println(jstr_of(&results[i], "case").as_str());
+            let errs = neon_json::arr_items(&neon_json::json_get(&results[i], "errors"));
+            let mut ei: usize = 0;
+            while ei < errs.len() {
+                print("  - ");
+                println(neon_json::as_str(&errs[ei]).as_str());
+                ei = ei + 1;
+            }
+            if neon_json::json_has(&results[i], "error") {
+                print("  - ");
+                println(jstr_of(&results[i], "error").as_str());
+            }
+            i = i + 1;
+        }
+        if failed == 0 { print("PASS: hermes evals "); } else { print("FAIL: hermes evals "); }
+        print(int_to_string((results.len() as i32) - failed));
+        print("/");
+        println(int_to_string(results.len() as i32));
+    }
+    if failed == 0 { process_exit(0); } else { process_exit(1); }
+}

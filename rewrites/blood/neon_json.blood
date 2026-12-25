@@ -1,0 +1,938 @@
+// JSON parse/dump matching Python json.dumps(..., indent=2) for packaging output.
+// Object key order is insertion order. ensure_ascii=True.
+
+mod neon_str;
+
+struct Field {
+    k: String,
+    v: Json,
+}
+
+enum Json {
+    Null,
+    Bool(bool),
+    Num(String),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<Field>),
+}
+
+struct Parser {
+    src: String,
+    i: usize,
+    ok: bool,
+    err: String,
+}
+
+fn parser_new(src: &str) -> Parser {
+    Parser { src: String::from(src), i: 0, ok: true, err: String::new() }
+}
+
+fn skip_ws(p: &mut Parser) {
+    let n = p.src.len();
+    while p.i < n {
+        let c = p.src.as_str()[p.i];
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            p.i = p.i + 1;
+        } else {
+            break;
+        }
+    }
+}
+
+fn peek(p: &mut Parser) -> char {
+    if p.i < p.src.len() {
+        p.src.as_str()[p.i]
+    } else {
+        '\0'
+    }
+}
+
+fn fail(p: &mut Parser, msg: &str) {
+    p.ok = false;
+    p.err = String::from(msg);
+}
+
+fn parse_string_raw(p: &mut Parser) -> String {
+    // assumes current char is '"'
+    let mut o = String::new();
+    p.i = p.i + 1;
+    let n = p.src.len();
+    let s = p.src.as_str();
+    while p.i < n {
+        let c = s[p.i];
+        if c == '"' {
+            p.i = p.i + 1;
+            return o;
+        }
+        if c == '\\' {
+            p.i = p.i + 1;
+            if p.i >= n {
+                fail(p, "unterminated escape");
+                return o;
+            }
+            let e = s[p.i];
+            if e == '"' || e == '\\' || e == '/' {
+                o.push_str(char_to_string(e));
+            } else if e == 'b' {
+                o.push_str("\x08");
+            } else if e == 'f' {
+                o.push_str("\x0c");
+            } else if e == 'n' {
+                o.push_str("\n");
+            } else if e == 'r' {
+                o.push_str("\r");
+            } else if e == 't' {
+                o.push_str("\t");
+            } else if e == 'u' {
+                // keep BMP code unit as UTF-8 when possible; otherwise keep replacement
+                if p.i + 4 < n {
+                    let hex = neon_str::substr(s, p.i + 1, p.i + 5);
+                    let cp = parse_hex4(hex.as_str());
+                    o.push_str(utf8_from_cp(cp).as_str());
+                    p.i = p.i + 4;
+                } else {
+                    fail(p, "bad unicode escape");
+                    return o;
+                }
+            } else {
+                o.push_str(char_to_string(e));
+            }
+            p.i = p.i + 1;
+        } else {
+            o.push_str(char_to_string(c));
+            p.i = p.i + 1;
+        }
+    }
+    fail(p, "unterminated string");
+    o
+}
+
+fn parse_hex4(h: &str) -> i32 {
+    let mut v = 0;
+    let n = h.len();
+    let mut i: usize = 0;
+    while i < n {
+        let c = h[i];
+        let mut d = 0;
+        if c >= '0' && c <= '9' {
+            d = (c as i32) - 48;
+        } else if c >= 'a' && c <= 'f' {
+            d = (c as i32) - 87;
+        } else if c >= 'A' && c <= 'F' {
+            d = (c as i32) - 55;
+        }
+        v = v * 16 + d;
+        i = i + 1;
+    }
+    v
+}
+
+fn utf8_from_cp(cp: i32) -> String {
+    if cp < 0 {
+        return String::from("?");
+    }
+    // Blood strings are Unicode scalar values, so emit the code point directly.
+    String::from(char_to_string(char_from_u32(cp as u32)))
+}
+
+fn parse_number(p: &mut Parser) -> String {
+    let start = p.i;
+    let n = p.src.len();
+    let s = p.src.as_str();
+    if p.i < n && s[p.i] == '-' {
+        p.i = p.i + 1;
+    }
+    while p.i < n {
+        let c = s[p.i];
+        if (c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-' {
+            p.i = p.i + 1;
+        } else {
+            break;
+        }
+    }
+    neon_str::substr(s, start, p.i)
+}
+
+fn parse_value(p: &mut Parser) -> Json {
+    skip_ws(p);
+    if !p.ok {
+        return Json::Null;
+    }
+    let c = peek(p);
+    if c == 'n' {
+        if neon_str::substr(p.src.as_str(), p.i, p.i + 4).as_str() == "null" {
+            p.i = p.i + 4;
+            return Json::Null;
+        }
+        fail(p, "expected null");
+        return Json::Null;
+    }
+    if c == 't' {
+        if neon_str::substr(p.src.as_str(), p.i, p.i + 4).as_str() == "true" {
+            p.i = p.i + 4;
+            return Json::Bool(true);
+        }
+        fail(p, "expected true");
+        return Json::Null;
+    }
+    if c == 'f' {
+        if neon_str::substr(p.src.as_str(), p.i, p.i + 5).as_str() == "false" {
+            p.i = p.i + 5;
+            return Json::Bool(false);
+        }
+        fail(p, "expected false");
+        return Json::Null;
+    }
+    if c == '"' {
+        return Json::Str(parse_string_raw(p));
+    }
+    if c == '-' || (c >= '0' && c <= '9') {
+        return Json::Num(parse_number(p));
+    }
+    if c == '[' {
+        p.i = p.i + 1;
+        let mut items: Vec<Json> = Vec::new();
+        skip_ws(p);
+        if peek(p) == ']' {
+            p.i = p.i + 1;
+            return Json::Arr(items);
+        }
+        loop {
+            items.push(parse_value(p));
+            skip_ws(p);
+            let d = peek(p);
+            if d == ',' {
+                p.i = p.i + 1;
+                continue;
+            }
+            if d == ']' {
+                p.i = p.i + 1;
+                break;
+            }
+            fail(p, "expected comma or ]");
+            break;
+        }
+        return Json::Arr(items);
+    }
+    if c == '{' {
+        p.i = p.i + 1;
+        let mut fields: Vec<Field> = Vec::new();
+        skip_ws(p);
+        if peek(p) == '}' {
+            p.i = p.i + 1;
+            return Json::Obj(fields);
+        }
+        loop {
+            skip_ws(p);
+            if peek(p) != '"' {
+                fail(p, "expected object key");
+                break;
+            }
+            let k = parse_string_raw(p);
+            skip_ws(p);
+            if peek(p) != ':' {
+                fail(p, "expected colon");
+                break;
+            }
+            p.i = p.i + 1;
+            let v = parse_value(p);
+            fields.push(Field { k: k, v: v });
+            skip_ws(p);
+            let d = peek(p);
+            if d == ',' {
+                p.i = p.i + 1;
+                continue;
+            }
+            if d == '}' {
+                p.i = p.i + 1;
+                break;
+            }
+            fail(p, "expected comma or }");
+            break;
+        }
+        return Json::Obj(fields);
+    }
+    fail(p, "unexpected token");
+    Json::Null
+}
+
+fn parse(text: &str) -> Json {
+    let mut p = parser_new(text);
+    let v = parse_value(&mut p);
+    v
+}
+
+fn parse_ok(text: &str) -> bool {
+    let mut p = parser_new(text);
+    parse_value(&mut p);
+    skip_ws(&mut p);
+    p.ok && p.i >= p.src.len()
+}
+
+fn obj_get_owned(fields: Vec<Field>, key: &str) -> Json {
+    let n = fields.len();
+    let mut i: usize = 0;
+    while i < n {
+        if fields[i].k.as_str() == key {
+            return clone_json(&fields[i].v);
+        }
+        i = i + 1;
+    }
+    Json::Null
+}
+
+fn obj_has_owned(fields: Vec<Field>, key: &str) -> bool {
+    let n = fields.len();
+    let mut i: usize = 0;
+    while i < n {
+        if fields[i].k.as_str() == key {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn clone_arr(items: &Vec<Json>) -> Vec<Json> {
+    let mut out: Vec<Json> = Vec::new();
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(clone_json(&items[i]));
+        i = i + 1;
+    }
+    out
+}
+
+fn clone_json(v: &Json) -> Json {
+    match v {
+        Json::Null => Json::Null,
+        Json::Bool(b) => Json::Bool(b),
+        Json::Num(s) => Json::Num(String::from(s.as_str())),
+        Json::Str(s) => Json::Str(String::from(s.as_str())),
+        Json::Arr(items) => Json::Arr(clone_arr(&items)),
+        Json::Obj(fields) => Json::Obj(clone_fields(&fields)),
+    }
+}
+
+fn as_str(v: &Json) -> String {
+    match v {
+        Json::Str(s) => String::from(s.as_str()),
+        Json::Num(s) => String::from(s.as_str()),
+        Json::Bool(b) => String::from(neon_str::json_bool(b)),
+        Json::Null => String::from("null"),
+        _ => String::new(),
+    }
+}
+
+fn as_bool_true(v: &Json) -> bool {
+    match v {
+        Json::Bool(b) => b,
+        _ => false,
+    }
+}
+
+fn is_false(v: &Json) -> bool {
+    match v {
+        Json::Bool(b) => !b,
+        _ => false,
+    }
+}
+
+fn clone_fields(fields: &Vec<Field>) -> Vec<Field> {
+    let mut out: Vec<Field> = Vec::new();
+    let n = fields.len();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(Field { k: String::from(fields[i].k.as_str()), v: clone_json(&fields[i].v) });
+        i = i + 1;
+    }
+    out
+}
+
+fn fields_get(fields: &Vec<Field>, key: &str) -> Json {
+    let n = fields.len();
+    let mut i: usize = 0;
+    while i < n {
+        if fields[i].k.as_str() == key {
+            return clone_json(&fields[i].v);
+        }
+        i = i + 1;
+    }
+    Json::Null
+}
+
+fn fields_has(fields: &Vec<Field>, key: &str) -> bool {
+    let n = fields.len();
+    let mut i: usize = 0;
+    while i < n {
+        if fields[i].k.as_str() == key {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn obj_fields(v: &Json) -> Vec<Field> {
+    match v {
+        Json::Obj(fields) => clone_fields(&fields),
+        _ => Vec::new(),
+    }
+}
+
+fn arr_items(v: &Json) -> Vec<Json> {
+    match v {
+        Json::Arr(items) => items,
+        _ => Vec::new(),
+    }
+}
+
+fn is_obj(v: &Json) -> bool {
+    match v {
+        Json::Obj(_) => true,
+        _ => false,
+    }
+}
+
+fn is_arr(v: &Json) -> bool {
+    match v {
+        Json::Arr(_) => true,
+        _ => false,
+    }
+}
+
+fn json_get(v: &Json, key: &str) -> Json {
+    obj_get_owned(obj_fields(v), key)
+}
+
+fn json_has(v: &Json, key: &str) -> bool {
+    obj_has_owned(obj_fields(v), key)
+}
+
+fn escape_ascii(s: &str) -> String {
+    let mut o = String::from("\"");
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut i: usize = 0;
+    while i < n {
+        let b = bytes[i];
+        if b == 34u8 {
+            o.push_str("\\\"");
+        } else if b == 92u8 {
+            o.push_str("\\\\");
+        } else if b == 8u8 {
+            o.push_str("\\b");
+        } else if b == 12u8 {
+            o.push_str("\\f");
+        } else if b == 10u8 {
+            o.push_str("\\n");
+        } else if b == 13u8 {
+            o.push_str("\\r");
+        } else if b == 9u8 {
+            o.push_str("\\t");
+        } else if b < 32u8 {
+            o.push_str("\\u00");
+            o.push_str(hex2(b).as_str());
+        } else if b < 128u8 {
+            o.push_str(char_to_string(char_from_u32(b as u32)));
+        } else {
+            // decode UTF-8 to code point and emit \uXXXX (BMP) like Python ensure_ascii
+            let (cp, adv) = decode_utf8(bytes, i);
+            if cp <= 65535 {
+                o.push_str("\\u");
+                o.push_str(hex4(cp).as_str());
+            } else {
+                // surrogate pair
+                let u = cp - 65536;
+                let hi = 55296 + (u / 1024);
+                let lo = 56320 + (u % 1024);
+                o.push_str("\\u");
+                o.push_str(hex4(hi).as_str());
+                o.push_str("\\u");
+                o.push_str(hex4(lo).as_str());
+            }
+            i = i + adv;
+            continue;
+        }
+        i = i + 1;
+    }
+    o.push_str("\"");
+    o
+}
+
+fn hex_digit(v: i32) -> char {
+    if v < 10 {
+        char_from_u32((48 + v) as u32)
+    } else {
+        char_from_u32((87 + v) as u32)
+    }
+}
+
+fn hex2(b: u8) -> String {
+    let v = b as i32;
+    let mut o = String::new();
+    o.push_str(char_to_string(hex_digit(v / 16)));
+    o.push_str(char_to_string(hex_digit(v % 16)));
+    o
+}
+
+fn hex4(cp: i32) -> String {
+    let mut o = String::new();
+    o.push_str(char_to_string(hex_digit((cp / 4096) % 16)));
+    o.push_str(char_to_string(hex_digit((cp / 256) % 16)));
+    o.push_str(char_to_string(hex_digit((cp / 16) % 16)));
+    o.push_str(char_to_string(hex_digit(cp % 16)));
+    o
+}
+
+fn decode_utf8(bytes: &[u8], i: usize) -> (i32, usize) {
+    let n = bytes.len();
+    let b0 = bytes[i] as i32;
+    if b0 < 128 {
+        return (b0, 1);
+    }
+    if b0 >= 192 && b0 < 224 && i + 1 < n {
+        let b1 = bytes[i + 1] as i32;
+        return (((b0 - 192) * 64) + (b1 - 128), 2);
+    }
+    if b0 >= 224 && b0 < 240 && i + 2 < n {
+        let b1 = bytes[i + 1] as i32;
+        let b2 = bytes[i + 2] as i32;
+        return (((b0 - 224) * 4096) + ((b1 - 128) * 64) + (b2 - 128), 3);
+    }
+    if b0 >= 240 && i + 3 < n {
+        let b1 = bytes[i + 1] as i32;
+        let b2 = bytes[i + 2] as i32;
+        let b3 = bytes[i + 3] as i32;
+        return (((b0 - 240) * 262144) + ((b1 - 128) * 4096) + ((b2 - 128) * 64) + (b3 - 128), 4);
+    }
+    (b0, 1)
+}
+
+fn dump_indent(v: &Json, indent: i32, level: i32) -> String {
+    match v {
+        Json::Null => String::from("null"),
+        Json::Bool(b) => String::from(neon_str::json_bool(b)),
+        Json::Num(s) => String::from(s.as_str()),
+        Json::Str(s) => escape_ascii(s.as_str()),
+        Json::Arr(items) => dump_arr(items, indent, level),
+        Json::Obj(fields) => dump_obj(fields, indent, level),
+    }
+}
+
+fn dump_arr(items: Vec<Json>, indent: i32, level: i32) -> String {
+    if items.len() == 0 {
+        return String::from("[]");
+    }
+    if indent <= 0 {
+        let mut o = String::from("[");
+        let n = items.len();
+        let mut i: usize = 0;
+        while i < n {
+            if i > 0 {
+                o.push_str(", ");
+            }
+            o.push_str(dump_indent(&items[i], 0, 0).as_str());
+            i = i + 1;
+        }
+        o.push_str("]");
+        return o;
+    }
+    let mut o = String::from("[\n");
+    let n = items.len();
+    let mut i: usize = 0;
+    let pad = neon_str::repeat_str(" ", (level + 1) * indent);
+    let pad0 = neon_str::repeat_str(" ", level * indent);
+    while i < n {
+        o.push_str(pad.as_str());
+        o.push_str(dump_indent(&items[i], indent, level + 1).as_str());
+        if i + 1 < n {
+            o.push_str(",");
+        }
+        o.push_str("\n");
+        i = i + 1;
+    }
+    o.push_str(pad0.as_str());
+    o.push_str("]");
+    o
+}
+
+fn dump_obj(fields: Vec<Field>, indent: i32, level: i32) -> String {
+    if fields.len() == 0 {
+        return String::from("{}");
+    }
+    if indent <= 0 {
+        let mut o = String::from("{");
+        let n = fields.len();
+        let mut i: usize = 0;
+        while i < n {
+            if i > 0 {
+                o.push_str(", ");
+            }
+            o.push_str(escape_ascii(fields[i].k.as_str()).as_str());
+            o.push_str(": ");
+            o.push_str(dump_indent(&fields[i].v, 0, 0).as_str());
+            i = i + 1;
+        }
+        o.push_str("}");
+        return o;
+    }
+    let mut o = String::from("{\n");
+    let n = fields.len();
+    let mut i: usize = 0;
+    let pad = neon_str::repeat_str(" ", (level + 1) * indent);
+    let pad0 = neon_str::repeat_str(" ", level * indent);
+    while i < n {
+        o.push_str(pad.as_str());
+        o.push_str(escape_ascii(fields[i].k.as_str()).as_str());
+        o.push_str(": ");
+        o.push_str(dump_indent(&fields[i].v, indent, level + 1).as_str());
+        if i + 1 < n {
+            o.push_str(",");
+        }
+        o.push_str("\n");
+        i = i + 1;
+    }
+    o.push_str(pad0.as_str());
+    o.push_str("}");
+    o
+}
+
+fn dumps_indent2(v: &Json) -> String {
+    dump_indent(v, 2, 0)
+}
+
+fn dumps_sorted_spaced(v: &Json) -> String {
+    // Python json.dumps(..., sort_keys=True) default separators (', ', ': ')
+    dump_sorted_sep(v, ", ", ": ")
+}
+
+fn dump_sorted_sep(v: &Json, item_sep: &str, kv_sep: &str) -> String {
+    match v {
+        Json::Null => String::from("null"),
+        Json::Bool(b) => String::from(neon_str::json_bool(b)),
+        Json::Num(s) => String::from(s.as_str()),
+        Json::Str(s) => escape_ascii(s.as_str()),
+        Json::Arr(items) => {
+            let mut o = String::from("[");
+            let n = items.len();
+            let mut i: usize = 0;
+            while i < n {
+                if i > 0 {
+                    o.push_str(item_sep);
+                }
+                o.push_str(dump_sorted_sep(&items[i], item_sep, kv_sep).as_str());
+                i = i + 1;
+            }
+            o.push_str("]");
+            o
+        }
+        Json::Obj(fields) => {
+            let mut keys: Vec<String> = Vec::new();
+            let n = fields.len();
+            let mut i: usize = 0;
+            while i < n {
+                keys.push(String::from(fields[i].k.as_str()));
+                i = i + 1;
+            }
+            let kn = keys.len();
+            let mut a: usize = 0;
+            while a < kn {
+                let mut b = a + 1;
+                while b < kn {
+                    if neon_str::str_lt(keys[b].as_str(), keys[a].as_str()) {
+                        let tmp = String::from(keys[a].as_str());
+                        keys[a] = String::from(keys[b].as_str());
+                        keys[b] = tmp;
+                    }
+                    b = b + 1;
+                }
+                a = a + 1;
+            }
+            let mut o = String::from("{");
+            i = 0;
+            while i < kn {
+                if i > 0 {
+                    o.push_str(item_sep);
+                }
+                o.push_str(escape_ascii(keys[i].as_str()).as_str());
+                o.push_str(kv_sep);
+                if fields_has(&fields, keys[i].as_str()) {
+                    let val = fields_get(&fields, keys[i].as_str());
+                    o.push_str(dump_sorted_sep(&val, item_sep, kv_sep).as_str());
+                } else {
+                    o.push_str("null");
+                }
+                i = i + 1;
+            }
+            o.push_str("}");
+            o
+        }
+    }
+}
+
+fn escape_utf8(s: &str) -> String {
+    let mut o = String::from("\"");
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut i: usize = 0;
+    while i < n {
+        let b = bytes[i];
+        if b == 34u8 {
+            o.push_str("\\\"");
+        } else if b == 92u8 {
+            o.push_str("\\\\");
+        } else if b == 8u8 {
+            o.push_str("\\b");
+        } else if b == 12u8 {
+            o.push_str("\\f");
+        } else if b == 10u8 {
+            o.push_str("\\n");
+        } else if b == 13u8 {
+            o.push_str("\\r");
+        } else if b == 9u8 {
+            o.push_str("\\t");
+        } else if b < 32u8 {
+            o.push_str("\\u00");
+            o.push_str(hex2(b).as_str());
+        } else {
+            o.push_str(char_to_string(char_from_u32(b as u32)));
+        }
+        i = i + 1;
+    }
+    o.push_str("\"");
+    o
+}
+
+fn dumps_compact_sorted_utf8(v: &Json) -> String {
+    dump_sorted_utf8(v)
+}
+
+fn dump_sorted_utf8(v: &Json) -> String {
+    match v {
+        Json::Null => String::from("null"),
+        Json::Bool(b) => String::from(neon_str::json_bool(b)),
+        Json::Num(s) => String::from(s.as_str()),
+        Json::Str(s) => escape_utf8(s.as_str()),
+        Json::Arr(items) => {
+            let mut o = String::from("[");
+            let n = items.len();
+            let mut i: usize = 0;
+            while i < n {
+                if i > 0 {
+                    o.push_str(",");
+                }
+                o.push_str(dump_sorted_utf8(&items[i]).as_str());
+                i = i + 1;
+            }
+            o.push_str("]");
+            o
+        }
+        Json::Obj(fields) => {
+            let mut keys: Vec<String> = Vec::new();
+            let n = fields.len();
+            let mut i: usize = 0;
+            while i < n {
+                keys.push(String::from(fields[i].k.as_str()));
+                i = i + 1;
+            }
+            let kn = keys.len();
+            let mut a: usize = 0;
+            while a < kn {
+                let mut b = a + 1;
+                while b < kn {
+                    if neon_str::str_lt(keys[b].as_str(), keys[a].as_str()) {
+                        let tmp = String::from(keys[a].as_str());
+                        keys[a] = String::from(keys[b].as_str());
+                        keys[b] = tmp;
+                    }
+                    b = b + 1;
+                }
+                a = a + 1;
+            }
+            let mut o = String::from("{");
+            i = 0;
+            while i < kn {
+                if i > 0 {
+                    o.push_str(",");
+                }
+                o.push_str(escape_utf8(keys[i].as_str()).as_str());
+                o.push_str(":");
+                if fields_has(&fields, keys[i].as_str()) {
+                    let val = fields_get(&fields, keys[i].as_str());
+                    o.push_str(dump_sorted_utf8(&val).as_str());
+                } else {
+                    o.push_str("null");
+                }
+                i = i + 1;
+            }
+            o.push_str("}");
+            o
+        }
+    }
+}
+
+fn json_eq(a: &Json, b: &Json) -> bool {
+    match a {
+        Json::Null => match b {
+            Json::Null => true,
+            _ => false,
+        },
+        Json::Bool(x) => match b {
+            Json::Bool(y) => x == y,
+            _ => false,
+        },
+        Json::Num(x) => match b {
+            Json::Num(y) => x.as_str() == y.as_str(),
+            _ => false,
+        },
+        Json::Str(x) => match b {
+            Json::Str(y) => x.as_str() == y.as_str(),
+            _ => false,
+        },
+        Json::Arr(xs) => match b {
+            Json::Arr(ys) => {
+                if xs.len() != ys.len() {
+                    return false;
+                }
+                let n = xs.len();
+                let mut i: usize = 0;
+                while i < n {
+                    if !json_eq(&xs[i], &ys[i]) {
+                        return false;
+                    }
+                    i = i + 1;
+                }
+                true
+            }
+            _ => false,
+        },
+        Json::Obj(xf) => match b {
+            Json::Obj(yf) => {
+                if xf.len() != yf.len() {
+                    return false;
+                }
+                let n = xf.len();
+                let mut i: usize = 0;
+                while i < n {
+                    if !obj_has_owned(yf, xf[i].k.as_str()) {
+                        return false;
+                    }
+                    let yv = obj_get_owned(yf, xf[i].k.as_str());
+                    if !json_eq(&xf[i].v, &yv) {
+                        return false;
+                    }
+                    i = i + 1;
+                }
+                true
+            }
+            _ => false,
+        },
+    }
+}
+
+fn is_null(v: &Json) -> bool {
+    match v {
+        Json::Null => true,
+        _ => false,
+    }
+}
+
+fn is_str(v: &Json) -> bool {
+    match v {
+        Json::Str(_) => true,
+        _ => false,
+    }
+}
+
+fn jnum_i(n: i32) -> Json {
+    Json::Num(String::from(int_to_string(n)))
+}
+
+fn dumps_compact_sorted(v: &Json) -> String {
+    // used for hashes: sort_keys=True, separators=(',', ':')
+    dump_sorted(v)
+}
+
+fn dump_sorted(v: &Json) -> String {
+    match v {
+        Json::Null => String::from("null"),
+        Json::Bool(b) => String::from(neon_str::json_bool(b)),
+        Json::Num(s) => String::from(s.as_str()),
+        Json::Str(s) => escape_ascii(s.as_str()),
+        Json::Arr(items) => {
+            let mut o = String::from("[");
+            let n = items.len();
+            let mut i: usize = 0;
+            while i < n {
+                if i > 0 {
+                    o.push_str(",");
+                }
+                o.push_str(dump_sorted(&items[i]).as_str());
+                i = i + 1;
+            }
+            o.push_str("]");
+            o
+        }
+        Json::Obj(fields) => {
+            let mut keys: Vec<String> = Vec::new();
+            let n = fields.len();
+            let mut i: usize = 0;
+            while i < n {
+                keys.push(String::from(fields[i].k.as_str()));
+                i = i + 1;
+            }
+            // insertion sort keys
+            let kn = keys.len();
+            let mut a: usize = 0;
+            while a < kn {
+                let mut b = a + 1;
+                while b < kn {
+                    if neon_str::str_lt(keys[b].as_str(), keys[a].as_str()) {
+                        let tmp = String::from(keys[a].as_str());
+                        keys[a] = String::from(keys[b].as_str());
+                        keys[b] = tmp;
+                    }
+                    b = b + 1;
+                }
+                a = a + 1;
+            }
+            let mut o = String::from("{");
+            i = 0;
+            while i < kn {
+                if i > 0 {
+                    o.push_str(",");
+                }
+                o.push_str(escape_ascii(keys[i].as_str()).as_str());
+                o.push_str(":");
+                if fields_has(&fields, keys[i].as_str()) {
+                    let val = fields_get(&fields, keys[i].as_str());
+                    o.push_str(dump_sorted(&val).as_str());
+                } else {
+                    o.push_str("null");
+                }
+                i = i + 1;
+            }
+            o.push_str("}");
+            o
+        }
+    }
+}
+
+fn jstr(s: &str) -> Json {
+    Json::Str(String::from(s))
+}
+
+fn jbool(b: bool) -> Json {
+    Json::Bool(b)
+}
+
+fn jnull() -> Json {
+    Json::Null
+}
+
+fn field(k: &str, v: Json) -> Field {
+    Field { k: String::from(k), v: v }
+}

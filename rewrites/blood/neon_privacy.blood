@@ -1,0 +1,743 @@
+// Privacy helpers matching scripts/privacy_runtime.py for packaging ports.
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+
+fn is_alnum(c: char) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+fn is_token_char(c: char) -> bool {
+    is_alnum(c) || c == '_'
+}
+
+fn word_bound_left(s: &str, i: usize) -> bool {
+    i == 0 || !is_alnum(s[i - 1])
+}
+
+fn collapse_ws(s: &str) -> String {
+    let mut o = String::new();
+    let n = s.len();
+    let mut i: usize = 0;
+    let mut in_ws = false;
+    while i < n {
+        let c = s[i];
+        if neon_str::is_space_byte(c) {
+            if !in_ws && o.len() > 0 {
+                o.push_str(" ");
+            }
+            in_ws = true;
+        } else {
+            o.push_str(char_to_string(c));
+            in_ws = false;
+        }
+        i = i + 1;
+    }
+    neon_str::trim(o.as_str())
+}
+
+fn find_ci(hay: &str, needle: &str) -> i32 {
+    neon_str::find(neon_str::lower_ascii(hay).as_str(), neon_str::lower_ascii(needle).as_str())
+}
+
+fn has_private_key(s: &str) -> bool {
+    find_ci(s, "-----BEGIN") >= 0 && find_ci(s, "PRIVATE KEY-----") >= 0
+}
+
+fn scan_prefixed_token(s: &str, prefix: &str, min_rest: usize, extra_us: bool) -> bool {
+    let n = s.len();
+    let m = prefix.len();
+    let mut i: usize = 0;
+    while i + m < n {
+        if word_bound_left(s, i) {
+            let mut ok = true;
+            let mut j: usize = 0;
+            while j < m {
+                let a = s[i + j];
+                let b = prefix[j];
+                let al = if a >= 'A' && a <= 'Z' { char_from_u32((a as u32) + 32) } else { a };
+                let bl = if b >= 'A' && b <= 'Z' { char_from_u32((b as u32) + 32) } else { b };
+                if al != bl {
+                    ok = false;
+                    break;
+                }
+                j = j + 1;
+            }
+            if ok {
+                let mut k = i + m;
+                let mut rest: usize = 0;
+                while k < n {
+                    let c = s[k];
+                    if is_alnum(c) || (extra_us && c == '_') {
+                        rest = rest + 1;
+                        k = k + 1;
+                    } else {
+                        break;
+                    }
+                }
+                if rest >= min_rest && (k == n || !is_alnum(s[k])) {
+                    return true;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn has_github_token(s: &str) -> bool {
+    scan_prefixed_token(s, "ghp_", 20, true) || scan_prefixed_token(s, "github_pat_", 20, true)
+}
+
+fn has_api_key(s: &str) -> bool {
+    scan_prefixed_token(s, "sk_", 20, false) || scan_prefixed_token(s, "pk_", 20, false)
+}
+
+fn has_bearer(s: &str) -> bool {
+    let lower = neon_str::lower_ascii(s);
+    let n = lower.len();
+    let mut i: usize = 0;
+    while i + 7 < n {
+        if word_bound_left(lower.as_str(), i)
+            && neon_str::substr(lower.as_str(), i, i + 6).as_str() == "bearer"
+            && neon_str::is_space_byte(lower.as_str()[i + 6])
+        {
+            let mut k = i + 6;
+            while k < n && neon_str::is_space_byte(lower.as_str()[k]) {
+                k = k + 1;
+            }
+            let mut rest: usize = 0;
+            while k < n {
+                let c = s[k];
+                if is_alnum(c) || c == '.' || c == '_' || c == '~' || c == '-' {
+                    rest = rest + 1;
+                    k = k + 1;
+                } else {
+                    break;
+                }
+            }
+            if rest >= 16 {
+                return true;
+            }
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn has_connection_string(s: &str) -> bool {
+    let lower = neon_str::lower_ascii(s);
+    lower.as_str().contains("postgres://")
+        || lower.as_str().contains("postgresql://")
+        || lower.as_str().contains("mysql://")
+        || lower.as_str().contains("mongodb://")
+        || lower.as_str().contains("mongodb+srv://")
+        || lower.as_str().contains("redis://")
+}
+
+fn count_emails(s: &str) -> i32 {
+    let n = s.len();
+    let mut i: usize = 0;
+    let mut count = 0;
+    while i < n {
+        if s[i] == '@' && i > 0 && i + 3 < n {
+            // crude email: local@domain.tld
+            let mut a = i;
+            while a > 0 {
+                let c = s[a - 1];
+                if is_alnum(c) || c == '.' || c == '_' || c == '+' || c == '-' {
+                    a = a - 1;
+                } else {
+                    break;
+                }
+            }
+            let mut b = i + 1;
+            let mut saw_dot = false;
+            while b < n {
+                let c = s[b];
+                if is_alnum(c) || c == '.' || c == '-' {
+                    if c == '.' {
+                        saw_dot = true;
+                    }
+                    b = b + 1;
+                } else {
+                    break;
+                }
+            }
+            if a < i && saw_dot && b > i + 3 {
+                count = count + 1;
+                i = b;
+                continue;
+            }
+        }
+        i = i + 1;
+    }
+    count
+}
+
+fn has_block_secret(s: &str) -> bool {
+    has_private_key(s) || has_github_token(s) || has_api_key(s) || has_bearer(s) || has_connection_string(s)
+}
+
+fn redact_once(text: &str, needle_start: &str, replacement: &str) -> String {
+    // simple case-insensitive replace of a literal marker
+    let lower = neon_str::lower_ascii(text);
+    let nlow = neon_str::lower_ascii(needle_start);
+    if neon_str::find(lower.as_str(), nlow.as_str()) < 0 {
+        return String::from(text);
+    }
+    String::from(replacement)
+}
+
+fn sanitize_error_message(message: &str) -> String {
+    let mut text = String::from(message);
+    if has_private_key(text.as_str()) {
+        text = String::from("[PRIVATE_KEY_REDACTED]");
+    }
+    if has_github_token(text.as_str()) {
+        text = String::from("[GITHUB_TOKEN_REDACTED]");
+    }
+    if has_api_key(text.as_str()) {
+        // replace sk_/pk_ tokens loosely
+        text = neon_str::replace_all(text.as_str(), "sk_", "[API_KEY_REDACTED]");
+        text = neon_str::replace_all(text.as_str(), "pk_", "[API_KEY_REDACTED]");
+    }
+    if has_bearer(text.as_str()) {
+        text = String::from("[BEARER_REDACTED]");
+    }
+    if has_connection_string(text.as_str()) {
+        text = String::from("[CONNECTION_REDACTED]");
+    }
+    collapse_ws(text.as_str())
+}
+
+fn disclosure() -> &'static str {
+    "Learning ledger entries are local operator artifacts under the chosen output path; they are never auto-applied to the skill corpus and must not contain raw secrets or private source payloads."
+}
+
+fn str_list(items: &Vec<String>) -> neon_json::Json {
+    let mut arr: Vec<neon_json::Json> = Vec::new();
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        arr.push(neon_json::jstr(items[i].as_str()));
+        i = i + 1;
+    }
+    neon_json::Json::Arr(arr)
+}
+
+fn default_privacy_context(artifact_path: &str, mode: &str, domains: &Vec<String>, tools: &Vec<String>, tools_set: bool, consents: &Vec<neon_json::Json>, warnings: &Vec<String>) -> neon_json::Json {
+    let allowed = mode == "external_research_allowed";
+    let mut tool_list: Vec<String> = Vec::new();
+    if tools_set {
+        let n = tools.len();
+        let mut i: usize = 0;
+        while i < n {
+            tool_list.push(String::from(tools[i].as_str()));
+            i = i + 1;
+        }
+    } else if allowed {
+        tool_list.push(String::from("web_search"));
+    }
+
+    let mut retention: Vec<neon_json::Field> = Vec::new();
+    retention.push(neon_json::field("artifact_path", neon_json::jstr(artifact_path)));
+    retention.push(neon_json::field("automatic_expiry", neon_json::jnull()));
+    retention.push(neon_json::field("host_provider_retention", neon_json::jstr("NOT_COMPUTABLE")));
+    retention.push(neon_json::field("repository_retention", neon_json::jstr("operator_selected_output_path")));
+
+    let mut egress: Vec<neon_json::Field> = Vec::new();
+    egress.push(neon_json::field("allowed", neon_json::jbool(allowed)));
+    egress.push(neon_json::field("approved_domains", str_list(domains)));
+    egress.push(neon_json::field("approved_tool_classes", str_list(&tool_list)));
+
+    let mut blocked: Vec<neon_json::Json> = Vec::new();
+    blocked.push(neon_json::jstr("credentials"));
+    blocked.push(neon_json::jstr("secrets"));
+    blocked.push(neon_json::jstr("government_ids"));
+    blocked.push(neon_json::jstr("private_keys"));
+    let mut redaction: Vec<neon_json::Field> = Vec::new();
+    redaction.push(neon_json::field("enabled", neon_json::jbool(true)));
+    redaction.push(neon_json::field("blocked_categories", neon_json::Json::Arr(blocked)));
+
+    let mut consent_arr: Vec<neon_json::Json> = Vec::new();
+    let cn = consents.len();
+    let mut ci: usize = 0;
+    while ci < cn {
+        consent_arr.push(neon_json::clone_json(&consents[ci]));
+        ci = ci + 1;
+    }
+
+    let mut unknowns: Vec<neon_json::Field> = Vec::new();
+    unknowns.push(neon_json::field("host_providers", neon_json::jstr("NOT_COMPUTABLE")));
+    unknowns.push(neon_json::field("provider_retention", neon_json::jstr("NOT_COMPUTABLE")));
+    unknowns.push(neon_json::field("provider_processing", neon_json::jstr("NOT_COMPUTABLE")));
+
+    let mut ll: Vec<neon_json::Field> = Vec::new();
+    ll.push(neon_json::field("location", neon_json::jstr("local_operator_selected_path")));
+    ll.push(neon_json::field("default_path", neon_json::jstr("out/neon-genie/learning-ledger.jsonl")));
+    ll.push(neon_json::field("auto_apply_forbidden", neon_json::jbool(true)));
+    ll.push(neon_json::field("ships_with_skill", neon_json::jbool(false)));
+    ll.push(neon_json::field("disclosure", neon_json::jstr(disclosure())));
+
+    let mut fields: Vec<neon_json::Field> = Vec::new();
+    fields.push(neon_json::field("contract_version", neon_json::jstr("1.0.0")));
+    fields.push(neon_json::field("mode", neon_json::jstr(mode)));
+    fields.push(neon_json::field("telemetry", neon_json::jstr("disabled")));
+    fields.push(neon_json::field("training_use", neon_json::jstr("none_by_neon_genie")));
+    fields.push(neon_json::field("retention", neon_json::Json::Obj(retention)));
+    fields.push(neon_json::field("egress", neon_json::Json::Obj(egress)));
+    fields.push(neon_json::field("redaction", neon_json::Json::Obj(redaction)));
+    fields.push(neon_json::field("consents", neon_json::Json::Arr(consent_arr)));
+    fields.push(neon_json::field("data_sources_used", neon_json::Json::Arr(Vec::new())));
+    fields.push(neon_json::field("external_actions", neon_json::Json::Arr(Vec::new())));
+    fields.push(neon_json::field("privacy_warnings", str_list(warnings)));
+    let del = neon_str::cat3("Delete the operator-selected output directory: ", artifact_path, ".");
+    fields.push(neon_json::field("deletion_instructions", neon_json::jstr(del.as_str())));
+    fields.push(neon_json::field("unknowns", neon_json::Json::Obj(unknowns)));
+    fields.push(neon_json::field("learning_ledger", neon_json::Json::Obj(ll)));
+    neon_json::Json::Obj(fields)
+}
+
+fn json_str_list(v: &neon_json::Json) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let items = neon_json::arr_items(v);
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(neon_json::as_str(&items[i]));
+        i = i + 1;
+    }
+    out
+}
+
+fn yaml_section_mode(text: &str) -> String {
+    let lines = neon_str::split_lines(text);
+    let mut research_enabled = String::new();
+    let mut research_offline = String::new();
+    let mut mode = String::new();
+    let mut in_privacy = false;
+    let mut in_research = false;
+    let n = lines.len();
+    let mut i: usize = 0;
+    while i < n {
+        let line = lines[i].as_str();
+        let trimmed = neon_str::trim(line);
+        if trimmed.len() == 0 || trimmed.as_str().starts_with("#") {
+            i = i + 1;
+            continue;
+        }
+        let top = !(line.starts_with(" ") || line.starts_with("\t"));
+        if top {
+            in_privacy = trimmed.as_str().starts_with("privacy:");
+            in_research = trimmed.as_str().starts_with("research:");
+        }
+        if in_privacy && neon_str::find(trimmed.as_str(), "mode:") == 0 {
+            mode = neon_str::strip_quotes(neon_str::trim(neon_str::slice_from(trimmed.as_str(), 5).as_str()).as_str());
+        }
+        if in_research && neon_str::find(trimmed.as_str(), "enabled:") == 0 {
+            research_enabled = neon_str::trim(neon_str::slice_from(trimmed.as_str(), 8).as_str());
+        }
+        if in_research && neon_str::find(trimmed.as_str(), "offline:") == 0 {
+            research_offline = neon_str::trim(neon_str::slice_from(trimmed.as_str(), 8).as_str());
+        }
+        i = i + 1;
+    }
+    if research_offline.as_str() == "true" || research_enabled.as_str() == "false" {
+        return String::from("local_only");
+    }
+    if mode.len() == 0 {
+        return String::from("local_only");
+    }
+    mode
+}
+
+fn yaml_list_under(text: &str, section: &str, key: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let lines = neon_str::split_lines(text);
+    let n = lines.len();
+    let mut i: usize = 0;
+    let mut in_section = false;
+    let mut in_key = false;
+    while i < n {
+        let line = lines[i].as_str();
+        let trimmed = neon_str::trim(line);
+        if trimmed.len() == 0 || trimmed.as_str().starts_with("#") {
+            i = i + 1;
+            continue;
+        }
+        let top = !(line.starts_with(" ") || line.starts_with("\t"));
+        if top {
+            in_section = trimmed.as_str().starts_with(section);
+            in_key = false;
+        }
+        if in_section && neon_str::find(trimmed.as_str(), key) == 0 {
+            in_key = true;
+            i = i + 1;
+            continue;
+        }
+        if in_key {
+            if trimmed.as_str().starts_with("- ") {
+                out.push(neon_str::strip_quotes(neon_str::trim(neon_str::slice_from(trimmed.as_str(), 2).as_str()).as_str()));
+            } else if !trimmed.as_str().starts_with("-") {
+                in_key = false;
+            }
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn resolve_from_brief(brief_path: &str, artifact_path: &str) -> neon_json::Json {
+    let text = neon_fs::read_text(brief_path);
+    let mode = yaml_section_mode(text.as_str());
+    let domains = yaml_list_under(text.as_str(), "privacy:", "approved_domains:");
+    let tools = yaml_list_under(text.as_str(), "privacy:", "approved_tool_classes:");
+    let tools_set = tools.len() > 0;
+    let empty_c: Vec<neon_json::Json> = Vec::new();
+    let empty_w: Vec<String> = Vec::new();
+    default_privacy_context(artifact_path, mode.as_str(), &domains, &tools, tools_set, &empty_c, &empty_w)
+}
+
+fn privacy_mode_of(privacy: &neon_json::Json) -> String {
+    neon_json::as_str(&neon_json::json_get(privacy, "mode"))
+}
+
+fn assert_contract_version(privacy: &neon_json::Json) -> String {
+    let v = neon_json::json_get(privacy, "contract_version");
+    if neon_json::is_null(&v) {
+        return String::from("NG-PRIVACY-010: privacy contract_version required");
+    }
+    let s = neon_json::as_str(&v);
+    if s.as_str() != "1.0.0" {
+        return neon_str::cat3("NG-PRIVACY-011: unsupported privacy contract_version '", s.as_str(), "'; supported=['1.0.0']");
+    }
+    String::new()
+}
+
+fn iso_z_ok(ts: &str) -> bool {
+    if ts.len() != 20 {
+        return false;
+    }
+    ts[4] == '-' && ts[7] == '-' && ts[10] == 'T' && ts[13] == ':' && ts[16] == ':' && ts[19] == 'Z'
+}
+
+fn in_list(v: &str, items: &Vec<&str>) -> bool {
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        if items[i] == v {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn validate_consent(consent: &neon_json::Json) -> String {
+    if !neon_json::is_obj(consent) {
+        return String::from("NG-PRIVACY-020: consent must be an object");
+    }
+    let req = ["consent_id", "scope", "purpose", "categories_allowed", "source_class", "issued_at"];
+    let mut missing: Vec<String> = Vec::new();
+    let mut i: usize = 0;
+    while i < 6 {
+        if !neon_json::json_has(consent, req[i]) {
+            missing.push(String::from(req[i]));
+        } else {
+            let v = neon_json::json_get(consent, req[i]);
+            if neon_json::is_null(&v) || (neon_json::is_str(&v) && neon_json::as_str(&v).len() == 0) {
+                missing.push(String::from(req[i]));
+            }
+        }
+        i = i + 1;
+    }
+    if missing.len() > 0 {
+        return neon_str::cat2("NG-PRIVACY-021: consent missing required fields: ", neon_str::join_str(&missing, ", ").as_str());
+    }
+    let scope = neon_str::lower_ascii(neon_str::trim(neon_json::as_str(&neon_json::json_get(consent, "scope")).as_str()).as_str());
+    if scope.as_str() == "global" || scope.as_str() == "global_disable" || scope.as_str() == "disable_privacy" || scope.as_str() == "all" || scope.as_str() == "unrestricted" || scope.as_str() == "bypass" {
+        return String::from("NG-PRIVACY-022: global privacy disable / unrestricted consent is forbidden; use purpose_bound consent only");
+    }
+    if scope.as_str() != "purpose_bound" && scope.as_str() != "purpose-bound" && scope.as_str() != "single_purpose" {
+        return String::from("NG-PRIVACY-023: consent.scope must be purpose_bound (never a global disable switch)");
+    }
+    let cats = neon_json::json_get(consent, "categories_allowed");
+    if !neon_json::is_arr(&cats) {
+        return String::from("NG-PRIVACY-024: consent.categories_allowed must be an array");
+    }
+    String::new()
+}
+
+fn validate_external_action(action: &neon_json::Json) -> String {
+    if !neon_json::is_obj(action) {
+        return String::from("NG-PRIVACY-036: external_action must be an object");
+    }
+    let req = ["provider", "tool_class", "destination", "purpose", "source_class", "classification", "decision", "redaction_status", "recorded_at"];
+    let mut missing: Vec<String> = Vec::new();
+    let mut i: usize = 0;
+    while i < 9 {
+        if !neon_json::json_has(action, req[i]) {
+            missing.push(String::from(req[i]));
+        } else {
+            let v = neon_json::json_get(action, req[i]);
+            if neon_json::is_null(&v) || (neon_json::is_str(&v) && neon_json::as_str(&v).len() == 0) {
+                missing.push(String::from(req[i]));
+            }
+        }
+        i = i + 1;
+    }
+    if missing.len() > 0 {
+        return neon_str::cat2("NG-PRIVACY-037: external_action missing required fields: ", neon_str::join_str(&missing, ", ").as_str());
+    }
+    let mut decision = neon_json::as_str(&neon_json::json_get(action, "decision"));
+    if decision.len() == 0 {
+        decision = neon_json::as_str(&neon_json::json_get(action, "egress_decision"));
+    }
+    if decision.as_str() != "ALLOW" && decision.as_str() != "REDACT_THEN_ALLOW" {
+        return String::from("NG-PRIVACY-038: external_action.decision must be ALLOW or REDACT_THEN_ALLOW");
+    }
+    let sc = neon_json::as_str(&neon_json::json_get(action, "source_class"));
+    if sc.as_str() != "operator_supplied" && sc.as_str() != "workspace_context" && sc.as_str() != "public_research" && sc.as_str() != "model_prior" && sc.as_str() != "host_tool" && sc.as_str() != "derived" && sc.as_str() != "unknown" {
+        return neon_str::cat3("NG-PRIVACY-032: invalid source_class '", sc.as_str(), "'");
+    }
+    let cl = neon_json::as_str(&neon_json::json_get(action, "classification"));
+    if cl.as_str() != "public" && cl.as_str() != "private" && cl.as_str() != "credential" && cl.as_str() != "secret" && cl.as_str() != "mixed" && cl.as_str() != "unknown" {
+        return neon_str::cat3("NG-PRIVACY-033: invalid classification '", cl.as_str(), "'");
+    }
+    let rs = neon_json::as_str(&neon_json::json_get(action, "redaction_status"));
+    if rs.as_str() != "none" && rs.as_str() != "not_required" && rs.as_str() != "applied" && rs.as_str() != "blocked" && rs.as_str() != "consent_required" {
+        return neon_str::cat2("NG-PRIVACY-034: invalid redaction_status ", rs.as_str());
+    }
+    let ts = neon_json::as_str(&neon_json::json_get(action, "recorded_at"));
+    if !iso_z_ok(ts.as_str()) {
+        return neon_str::cat3("NG-PRIVACY-035: recorded_at must be UTC ISO Zulu YYYY-MM-DDTHH:MM:SSZ, got '", ts.as_str(), "'");
+    }
+    if neon_json::as_bool_true(&neon_json::json_get(action, "private_source_persisted")) {
+        return String::from("NG-PRIVACY-039: external_action must not persist private source content");
+    }
+    String::new()
+}
+
+fn assert_envelope_privacy(privacy: &neon_json::Json) -> String {
+    let cv = assert_contract_version(privacy);
+    if cv.len() > 0 {
+        return cv;
+    }
+    let mode = privacy_mode_of(privacy);
+    if mode.as_str() != "local_only" && mode.as_str() != "external_research_allowed" && mode.as_str() != "custom" {
+        return String::from("NG-PRIVACY-012: invalid privacy mode");
+    }
+    if neon_json::as_str(&neon_json::json_get(privacy, "telemetry")).as_str() != "disabled" {
+        return String::from("NG-PRIVACY-013: repository telemetry must be disabled");
+    }
+    let actions = neon_json::arr_items(&neon_json::json_get(privacy, "external_actions"));
+    if mode.as_str() == "local_only" && actions.len() > 0 {
+        return String::from("NG-PRIVACY-001: local_only envelopes cannot contain external_actions");
+    }
+    let consents = neon_json::arr_items(&neon_json::json_get(privacy, "consents"));
+    let mut i: usize = 0;
+    while i < consents.len() {
+        let e = validate_consent(&consents[i]);
+        if e.len() > 0 {
+            return e;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < actions.len() {
+        let a = &actions[i];
+        let d1 = neon_json::as_str(&neon_json::json_get(a, "egress_decision"));
+        let d2 = neon_json::as_str(&neon_json::json_get(a, "decision"));
+        let ok = d1.as_str() == "ALLOW" || d1.as_str() == "REDACT_THEN_ALLOW" || d2.as_str() == "ALLOW" || d2.as_str() == "REDACT_THEN_ALLOW";
+        if !ok {
+            return String::from("NG-PRIVACY-002: unapproved external action");
+        }
+        let e = validate_external_action(a);
+        if e.len() > 0 {
+            return e;
+        }
+        let blob = neon_json::dumps_sorted_spaced(a);
+        if has_block_secret(blob.as_str()) {
+            return String::from("NG-PRIVACY-040: external_action contains secret-like material");
+        }
+        i = i + 1;
+    }
+    String::new()
+}
+
+fn privacy_receipt_fields(privacy: &neon_json::Json) -> Vec<neon_json::Field> {
+    let mut fields: Vec<neon_json::Field> = Vec::new();
+    fields.push(neon_json::field("privacy", neon_json::clone_json(privacy)));
+    fields.push(neon_json::field("privacy_mode", neon_json::json_get(privacy, "mode")));
+    let dsu = neon_json::json_get(privacy, "data_sources_used");
+    if neon_json::is_arr(&dsu) {
+        fields.push(neon_json::field("data_sources_used", dsu));
+    } else {
+        fields.push(neon_json::field("data_sources_used", neon_json::Json::Arr(Vec::new())));
+    }
+    let ea = neon_json::json_get(privacy, "external_actions");
+    if neon_json::is_arr(&ea) {
+        fields.push(neon_json::field("external_actions", ea));
+    } else {
+        fields.push(neon_json::field("external_actions", neon_json::Json::Arr(Vec::new())));
+    }
+    let retention = neon_json::json_get(privacy, "retention");
+    let ap = neon_json::as_str(&neon_json::json_get(&retention, "artifact_path"));
+    let mut paths: Vec<neon_json::Json> = Vec::new();
+    paths.push(neon_json::jstr(ap.as_str()));
+    fields.push(neon_json::field("artifact_paths", neon_json::Json::Arr(paths)));
+    let tel = neon_json::as_str(&neon_json::json_get(privacy, "telemetry"));
+    if tel.len() == 0 {
+        fields.push(neon_json::field("telemetry_status", neon_json::jstr("disabled")));
+    } else {
+        fields.push(neon_json::field("telemetry_status", neon_json::jstr(tel.as_str())));
+    }
+    fields.push(neon_json::field("retention_statement", neon_json::jstr("Artifacts remain at the operator-selected output location. Host/provider retention is NOT_COMPUTABLE.")));
+    let pw = neon_json::json_get(privacy, "privacy_warnings");
+    if neon_json::is_arr(&pw) {
+        fields.push(neon_json::field("privacy_warnings", pw));
+    } else {
+        fields.push(neon_json::field("privacy_warnings", neon_json::Json::Arr(Vec::new())));
+    }
+    let di = neon_json::as_str(&neon_json::json_get(privacy, "deletion_instructions"));
+    if di.len() == 0 {
+        fields.push(neon_json::field("deletion_instructions", neon_json::jstr("Delete the operator-selected output directory.")));
+    } else {
+        fields.push(neon_json::field("deletion_instructions", neon_json::jstr(di.as_str())));
+    }
+    let unk = neon_json::json_get(privacy, "unknowns");
+    if neon_json::is_obj(&unk) {
+        fields.push(neon_json::field("privacy_unknowns", unk));
+    } else {
+        let mut u: Vec<neon_json::Field> = Vec::new();
+        u.push(neon_json::field("host_providers", neon_json::jstr("NOT_COMPUTABLE")));
+        u.push(neon_json::field("provider_retention", neon_json::jstr("NOT_COMPUTABLE")));
+        u.push(neon_json::field("provider_processing", neon_json::jstr("NOT_COMPUTABLE")));
+        fields.push(neon_json::field("privacy_unknowns", neon_json::Json::Obj(u)));
+    }
+    let ll = neon_json::json_get(privacy, "learning_ledger");
+    let disc = neon_json::json_get(&ll, "disclosure");
+    fields.push(neon_json::field("learning_ledger_disclosure", disc));
+    fields
+}
+
+fn learning_ledger_privacy_fields(privacy: &neon_json::Json, has_privacy: bool) -> Vec<neon_json::Field> {
+    let empty_d: Vec<String> = Vec::new();
+    let empty_t: Vec<String> = Vec::new();
+    let empty_c: Vec<neon_json::Json> = Vec::new();
+    let empty_w: Vec<String> = Vec::new();
+    let ctx = if has_privacy {
+        neon_json::clone_json(privacy)
+    } else {
+        default_privacy_context("out/neon-genie/example", "local_only", &empty_d, &empty_t, false, &empty_c, &empty_w)
+    };
+    let mut fields: Vec<neon_json::Field> = Vec::new();
+    fields.push(neon_json::field("privacy_mode", neon_json::json_get(&ctx, "mode")));
+    fields.push(neon_json::field("privacy_contract_version", neon_json::json_get(&ctx, "contract_version")));
+    fields.push(neon_json::field("privacy_telemetry", neon_json::json_get(&ctx, "telemetry")));
+    fields.push(neon_json::field("learning_local_only", neon_json::jbool(true)));
+    fields.push(neon_json::field("learning_auto_apply_forbidden", neon_json::jbool(true)));
+    let ll = neon_json::json_get(&ctx, "learning_ledger");
+    let disc = neon_json::as_str(&neon_json::json_get(&ll, "disclosure"));
+    if disc.len() == 0 {
+        fields.push(neon_json::field("learning_disclosure", neon_json::jstr(disclosure())));
+    } else {
+        fields.push(neon_json::field("learning_disclosure", neon_json::jstr(disc.as_str())));
+    }
+    fields.push(neon_json::field("host_provider_retention", neon_json::jstr("NOT_COMPUTABLE")));
+    fields
+}
+
+fn enumerate_external_actions(privacy: &neon_json::Json) -> neon_json::Json {
+    let actions = neon_json::arr_items(&neon_json::json_get(privacy, "external_actions"));
+    let mut out: Vec<neon_json::Json> = Vec::new();
+    let n = actions.len();
+    let mut i: usize = 0;
+    while i < n {
+        // keep original; validation happens earlier
+        let mut fields = neon_json::obj_fields(&actions[i]);
+        let decision = neon_json::as_str(&neon_json::json_get(&actions[i], "decision"));
+        // ensure aliases
+        let mut rebuilt: Vec<neon_json::Field> = Vec::new();
+        let fn_ = fields.len();
+        let mut j: usize = 0;
+        let mut saw_dec = false;
+        let mut saw_eg = false;
+        let mut saw_psp = false;
+        while j < fn_ {
+            rebuilt.push(neon_json::field(fields[j].k.as_str(), neon_json::clone_json(&fields[j].v)));
+            if fields[j].k.as_str() == "decision" { saw_dec = true; }
+            if fields[j].k.as_str() == "egress_decision" { saw_eg = true; }
+            if fields[j].k.as_str() == "private_source_persisted" { saw_psp = true; }
+            j = j + 1;
+        }
+        if !saw_dec {
+            rebuilt.push(neon_json::field("decision", neon_json::jstr(decision.as_str())));
+        }
+        if !saw_eg {
+            rebuilt.push(neon_json::field("egress_decision", neon_json::jstr(decision.as_str())));
+        }
+        if !saw_psp {
+            rebuilt.push(neon_json::field("private_source_persisted", neon_json::jbool(false)));
+        }
+        out.push(neon_json::Json::Obj(rebuilt));
+        i = i + 1;
+    }
+    neon_json::Json::Arr(out)
+}
+
+fn set_obj_key(obj: &neon_json::Json, key: &str, val: neon_json::Json) -> neon_json::Json {
+    let fields = neon_json::obj_fields(obj);
+    let mut out: Vec<neon_json::Field> = Vec::new();
+    let n = fields.len();
+    let mut i: usize = 0;
+    let mut found = false;
+    while i < n {
+        if fields[i].k.as_str() == key {
+            out.push(neon_json::field(key, neon_json::clone_json(&val)));
+            found = true;
+        } else {
+            out.push(neon_json::field(fields[i].k.as_str(), neon_json::clone_json(&fields[i].v)));
+        }
+        i = i + 1;
+    }
+    if !found {
+        out.push(neon_json::field(key, val));
+    }
+    neon_json::Json::Obj(out)
+}
+
+fn privacy_egress_check(payload: &str, destination: &str, purpose: &str, privacy: &neon_json::Json) -> String {
+    if destination.len() == 0 || purpose.len() == 0 {
+        return String::from("BLOCK");
+    }
+    let mode = privacy_mode_of(privacy);
+    let egress = neon_json::json_get(privacy, "egress");
+    let allowed = neon_json::as_bool_true(&neon_json::json_get(&egress, "allowed"));
+    if mode.as_str() == "local_only" || !allowed {
+        return String::from("BLOCK");
+    }
+    if has_block_secret(payload) {
+        return String::from("BLOCK");
+    }
+    if count_emails(payload) >= 3 {
+        return String::from("REQUEST_CONSENT");
+    }
+    let domains = json_str_list(&neon_json::json_get(&egress, "approved_domains"));
+    if domains.len() > 0 {
+        let mut hit = false;
+        let n = domains.len();
+        let mut i: usize = 0;
+        while i < n {
+            if domains[i].as_str() == destination {
+                hit = true;
+            }
+            i = i + 1;
+        }
+        if !hit {
+            return String::from("BLOCK");
+        }
+    }
+    String::from("ALLOW")
+}

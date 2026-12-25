@@ -1,0 +1,394 @@
+// Filesystem, process, and skill-root helpers for Neon Genie Blood ports.
+
+mod neon_str;
+
+fn is_file(path: &str) -> bool {
+    let c = neon_str::cat2("test -f ", neon_str::shell_quote(path).as_str());
+    system(c.as_str()) == 0
+}
+
+fn is_dir(path: &str) -> bool {
+    let c = neon_str::cat2("test -d ", neon_str::shell_quote(path).as_str());
+    system(c.as_str()) == 0
+}
+
+fn path_exists(path: &str) -> bool {
+    let c = neon_str::cat2("test -e ", neon_str::shell_quote(path).as_str());
+    system(c.as_str()) == 0
+}
+
+fn mkdir_p(path: &str) -> bool {
+    let c = neon_str::cat2("mkdir -p ", neon_str::shell_quote(path).as_str());
+    system(c.as_str()) == 0
+}
+
+fn read_text(path: &str) -> String {
+    if !is_file(path) {
+        return String::new();
+    }
+    String::from(file_read_to_string(path))
+}
+
+fn write_text(path: &str, text: &str) -> bool {
+    let parent = neon_str::dirname(path);
+    if parent.as_str() != "." && parent.as_str() != "/" {
+        mkdir_p(parent.as_str());
+    }
+    file_write_string(path, text);
+    is_file(path)
+}
+
+fn append_text(path: &str, text: &str) -> bool {
+    let parent = neon_str::dirname(path);
+    if parent.as_str() != "." && parent.as_str() != "/" {
+        mkdir_p(parent.as_str());
+    }
+    file_append_string(path, text);
+    true
+}
+
+fn tmp_path(tag: &str) -> String {
+    let pid_cmd = "echo $$";
+    // unique-enough temp name using clock + tag
+    let t = blood_clock_millis();
+    neon_str::cat4("/tmp/ng-blood-", tag, "-", u64_to_string(t))
+}
+
+fn capture(cmd: &str) -> String {
+    let out = tmp_path("cap");
+    let full = neon_str::cat4(cmd, " > ", neon_str::shell_quote(out.as_str()).as_str(), " 2>/dev/null");
+    system(full.as_str());
+    let s = read_text(out.as_str());
+    file_delete(out.as_str());
+    s
+}
+
+fn capture_status(cmd: &str) -> i32 {
+    system(cmd)
+}
+
+fn list_names(dir: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if !is_dir(dir) {
+        return out;
+    }
+    let listing = capture(neon_str::cat2("ls -1A ", neon_str::shell_quote(dir).as_str()).as_str());
+    let lines = neon_str::split_lines(listing.as_str());
+    let n = lines.len();
+    let mut i: usize = 0;
+    while i < n {
+        let name = neon_str::trim(lines[i].as_str());
+        if name.len() > 0 {
+            out.push(name);
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn list_glob_ext(dir: &str, ext: &str) -> Vec<String> {
+    let names = list_names(dir);
+    let mut files: Vec<String> = Vec::new();
+    let n = names.len();
+    let mut i: usize = 0;
+    while i < n {
+        if names[i].as_str().ends_with(ext) {
+            files.push(neon_str::cat3(dir, "/", names[i].as_str()));
+        }
+        i = i + 1;
+    }
+    sort_strings(&mut files);
+    files
+}
+
+fn sort_strings(v: &mut Vec<String>) {
+    let n = v.len();
+    let mut i: usize = 0;
+    while i < n {
+        let mut j = i + 1;
+        while j < n {
+            if neon_str::str_lt(v[j].as_str(), v[i].as_str()) {
+                let tmp = String::from(v[i].as_str());
+                v[i] = String::from(v[j].as_str());
+                v[j] = tmp;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn abs_path(path: &str) -> String {
+    let c = neon_str::cat2("readlink -f ", neon_str::shell_quote(path).as_str());
+    let s = capture(c.as_str());
+    let t = neon_str::trim(s.as_str());
+    if t.len() == 0 {
+        String::from(path)
+    } else {
+        t
+    }
+}
+
+fn cwd() -> String {
+    let s = capture("pwd");
+    neon_str::trim(s.as_str())
+}
+
+fn join2(a: &str, b: &str) -> String {
+    if a.len() == 0 {
+        return String::from(b);
+    }
+    if b.len() > 0 && b[0] == '/' {
+        return String::from(b);
+    }
+    if a.ends_with("/") {
+        neon_str::cat2(a, b)
+    } else {
+        neon_str::cat3(a, "/", b)
+    }
+}
+
+fn skill_root_from_exe() -> String {
+    let exe = abs_path(args_get(0));
+    let dir = neon_str::dirname(exe.as_str());
+    // If binary sits in .../scripts, skill root is parent.
+    if neon_str::basename(dir.as_str()).as_str() == "scripts" {
+        return neon_str::dirname(dir.as_str());
+    }
+    // If binary sits in rewrites/blood or rewrites/bin, walk up looking for SKILL.md
+    let mut cur = dir;
+    let mut hops = 0;
+    while hops < 8 {
+        let skill = join2(cur.as_str(), "SKILL.md");
+        if is_file(skill.as_str()) {
+            return cur;
+        }
+        let parent = neon_str::dirname(cur.as_str());
+        if parent.as_str() == cur.as_str() {
+            break;
+        }
+        cur = parent;
+        hops = hops + 1;
+    }
+    // cwd fallback
+    let c = cwd();
+    let skill2 = join2(c.as_str(), "SKILL.md");
+    if is_file(skill2.as_str()) {
+        return c;
+    }
+    c
+}
+
+fn skill_root() -> String {
+    let env = env_get("NEON_GENIE_ROOT");
+    if env.len() > 0 {
+        return abs_path(env);
+    }
+    skill_root_from_exe()
+}
+
+fn is_hub_layout(root: &str) -> bool {
+    let mirror = join2(root, "references/schemas");
+    let full = join2(root, "schemas");
+    is_dir(mirror.as_str()) && !is_dir(full.as_str())
+}
+
+fn first_existing_file(root: &str, a: &str, b: &str) -> String {
+    let pa = join2(root, a);
+    if is_file(pa.as_str()) {
+        return pa;
+    }
+    join2(root, b)
+}
+
+fn version_path(root: &str) -> String {
+    first_existing_file(root, "VERSION", "references/VERSION")
+}
+
+fn manifest_path(root: &str) -> String {
+    first_existing_file(root, "manifest.json", "references/manifest.json")
+}
+
+fn schemas_dir(root: &str) -> String {
+    let a = join2(root, "schemas");
+    if is_dir(a.as_str()) {
+        return a;
+    }
+    join2(root, "references/schemas")
+}
+
+fn profiles_dir(root: &str) -> String {
+    let a = join2(root, "profiles");
+    if path_exists(a.as_str()) {
+        return a;
+    }
+    join2(root, "references/profiles")
+}
+
+fn evals_dir(root: &str) -> String {
+    let a = join2(root, "evals");
+    let cases = join2(a.as_str(), "cases");
+    let transcripts = join2(a.as_str(), "transcripts");
+    let behavioral = join2(a.as_str(), "behavioral");
+    if is_dir(cases.as_str()) {
+        return a;
+    }
+    let b = join2(root, "examples/evals");
+    let bcases = join2(b.as_str(), "cases");
+    if is_dir(bcases.as_str()) {
+        return b;
+    }
+    if is_dir(transcripts.as_str()) || is_dir(behavioral.as_str()) {
+        return a;
+    }
+    if is_dir(a.as_str()) {
+        // incomplete root evals/; prefer examples/evals if present
+        if is_dir(b.as_str()) {
+            return b;
+        }
+        return a;
+    }
+    if is_dir(b.as_str()) {
+        return b;
+    }
+    a
+}
+
+fn sha256_file(path: &str) -> String {
+    let c = neon_str::cat2("sha256sum ", neon_str::shell_quote(path).as_str());
+    let out = capture(c.as_str());
+    let t = neon_str::trim(out.as_str());
+    // "hex  filename"
+    let parts = neon_str::split_char(t.as_str(), ' ');
+    if parts.len() > 0 {
+        String::from(parts[0].as_str())
+    } else {
+        String::new()
+    }
+}
+
+fn sha256_text(text: &str) -> String {
+    let tmp = tmp_path("sha");
+    write_text(tmp.as_str(), text);
+    let h = sha256_file(tmp.as_str());
+    file_delete(tmp.as_str());
+    h
+}
+
+fn utc_now() -> String {
+    let s = capture("date -u +%Y-%m-%dT%H:%M:%SZ");
+    neon_str::trim(s.as_str())
+}
+
+fn which(bin: &str) -> String {
+    let c = neon_str::cat2("command -v ", neon_str::shell_quote(bin).as_str());
+    neon_str::trim(capture(c.as_str()).as_str())
+}
+
+fn python_exe() -> String {
+    let p = which("python3");
+    if p.len() > 0 {
+        p
+    } else {
+        String::from("python3")
+    }
+}
+
+fn run_inherit(cmd: &str) -> i32 {
+    system(cmd)
+}
+
+fn is_abs(path: &str) -> bool {
+    path.len() > 0 && path[0] == '/'
+}
+
+fn uuid_hex() -> String {
+    let s = capture("cat /proc/sys/kernel/random/uuid");
+    let t = neon_str::trim(s.as_str());
+    neon_str::replace_all(t.as_str(), "-", "")
+}
+
+fn uuid_hex12() -> String {
+    let h = uuid_hex();
+    if h.len() >= 12 {
+        neon_str::substr(h.as_str(), 0, 12)
+    } else {
+        h
+    }
+}
+
+fn copy_file(src: &str, dst: &str) -> bool {
+    let parent = neon_str::dirname(dst);
+    if parent.as_str() != "." && parent.as_str() != "/" {
+        mkdir_p(parent.as_str());
+    }
+    let c = neon_str::cat4(
+        "cp -a ",
+        neon_str::shell_quote(src).as_str(),
+        " ",
+        neon_str::shell_quote(dst).as_str(),
+    );
+    system(c.as_str()) == 0
+}
+
+fn copy_tree(src: &str, dst: &str) -> bool {
+    let parent = neon_str::dirname(dst);
+    if parent.as_str() != "." && parent.as_str() != "/" {
+        mkdir_p(parent.as_str());
+    }
+    let c = neon_str::cat4(
+        "cp -a ",
+        neon_str::shell_quote(src).as_str(),
+        " ",
+        neon_str::shell_quote(dst).as_str(),
+    );
+    system(c.as_str()) == 0
+}
+
+fn rm_rf(path: &str) -> bool {
+    let c = neon_str::cat2("rm -rf ", neon_str::shell_quote(path).as_str());
+    system(c.as_str()) == 0
+}
+
+fn list_json_rglob(dir: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if !is_dir(dir) {
+        return out;
+    }
+    let listing = capture(
+        neon_str::cat2("find ", neon_str::cat2(neon_str::shell_quote(dir).as_str(), " -type f -name '*.json' | LC_ALL=C sort").as_str()).as_str(),
+    );
+    let lines = neon_str::split_lines(listing.as_str());
+    let n = lines.len();
+    let mut i: usize = 0;
+    while i < n {
+        let p = neon_str::trim(lines[i].as_str());
+        if p.len() > 0 {
+            out.push(p);
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn rel_to(path: &str, base: &str) -> String {
+    if path.starts_with(base) {
+        let bl = base.len();
+        if path.len() == bl {
+            return String::from(".");
+        }
+        if path.len() > bl && path[bl] == '/' {
+            return neon_str::slice_from(path, bl + 1);
+        }
+    }
+    String::from(path)
+}
+
+fn parent_or_dot(path: &str) -> String {
+    neon_str::dirname(path)
+}
+
+fn is_symlink(path: &str) -> bool {
+    let c = neon_str::cat2("test -L ", neon_str::shell_quote(path).as_str());
+    system(c.as_str()) == 0
+}

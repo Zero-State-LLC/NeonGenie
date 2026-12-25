@@ -1,0 +1,820 @@
+// Blood port of scripts/privacy_diagnostics.py
+// Resolves the repository privacy boundary (default context or brief YAML)
+// and prints the same human / JSON report as the Python original.
+
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+
+fn has_flag(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == flag {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn wants_help() -> bool {
+    has_flag("-h") || has_flag("--help")
+}
+
+fn print_help() {
+    println("usage: privacy_diagnostics.py [-h] [--json] [--out OUT]");
+    println("                              [--mode {local_only,external_research_allowed,custom}]");
+    println("                              [--brief BRIEF]");
+    println("");
+    println("Neon Genie privacy diagnostics");
+    println("");
+    println("options:");
+    println("  -h, --help            show this help message and exit");
+    println("  --json");
+    println("  --out OUT");
+    println("  --mode {local_only,external_research_allowed,custom}");
+    println("  --brief BRIEF         Resolve privacy from brief YAML");
+}
+
+fn print_usage_err() {
+    eprintln("usage: privacy_diagnostics.py [-h] [--json] [--out OUT]");
+    eprintln("                              [--mode {local_only,external_research_allowed,custom}]");
+    eprintln("                              [--brief BRIEF]");
+}
+
+fn flag_val(flag: &str) -> String {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        let a = args_get(i);
+        if a == flag {
+            if i + 1 < n {
+                return String::from(args_get(i + 1));
+            }
+            return String::from("");
+        }
+        let pref = neon_str::cat2(flag, "=");
+        if a.starts_with(pref.as_str()) {
+            return neon_str::slice_from(a, pref.len());
+        }
+        i = i + 1;
+    }
+    String::new()
+}
+
+fn flag_present(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        let a = args_get(i);
+        if a == flag {
+            return true;
+        }
+        let pref = neon_str::cat2(flag, "=");
+        if a.starts_with(pref.as_str()) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn is_known_flag(a: &str) -> bool {
+    a == "-h" || a == "--help" || a == "--json" || a == "--out" || a == "--mode" || a == "--brief"
+        || a.starts_with("--out=") || a.starts_with("--mode=") || a.starts_with("--brief=")
+}
+
+fn unrecognized() -> String {
+    let n = args_count();
+    let mut i = 1;
+    let mut skip_next = false;
+    while i < n {
+        if skip_next {
+            skip_next = false;
+            i = i + 1;
+            continue;
+        }
+        let a = args_get(i);
+        if a == "--out" || a == "--mode" || a == "--brief" {
+            skip_next = true;
+            i = i + 1;
+            continue;
+        }
+        if is_known_flag(a) {
+            i = i + 1;
+            continue;
+        }
+        return String::from(a);
+    }
+    String::new()
+}
+
+fn mode_ok(m: &str) -> bool {
+    m == "local_only" || m == "external_research_allowed" || m == "custom"
+}
+
+// ---------- YAML subset (PyYAML-shaped for Neon Genie briefs) ----------
+
+struct YLine {
+    indent: i32,
+    body: String,
+}
+
+fn yaml_lines(text: &str) -> Vec<YLine> {
+    let src_lines = neon_str::split_lines(text);
+    let mut out: Vec<YLine> = Vec::new();
+    let n = src_lines.len();
+    let mut i: usize = 0;
+    while i < n {
+        let expanded = neon_str::replace_all(src_lines[i].as_str(), "\t", "  ");
+        let t = neon_str::trim(expanded.as_str());
+        if t.len() == 0 || t.as_str().starts_with("#") {
+            i = i + 1;
+            continue;
+        }
+        let mut indent = 0;
+        let elen = expanded.len();
+        while indent < elen as i32 && expanded.as_str()[indent as usize] == ' ' {
+            indent = indent + 1;
+        }
+        out.push(YLine { indent: indent, body: neon_str::ltrim(expanded.as_str()) });
+        i = i + 1;
+    }
+    out
+}
+
+fn yaml_scalar(input: &str) -> neon_json::Json {
+    let mut s = neon_str::trim(input);
+    if s.len() == 0 || s.as_str() == "~" || s.as_str() == "null" || s.as_str() == "Null" || s.as_str() == "NULL" {
+        return neon_json::Json::Null;
+    }
+    if s.as_str().starts_with("#") {
+        return neon_json::Json::Null;
+    }
+    // drop inline comments when not quoted
+    if s.len() > 0 && s.as_str()[0] != '\'' && s.as_str()[0] != '"' {
+        let cpos = neon_str::find(s.as_str(), " #");
+        if cpos >= 0 {
+            s = neon_str::rtrim(neon_str::substr(s.as_str(), 0, cpos as usize).as_str());
+        }
+    }
+    if s.len() >= 2 {
+        let a = s.as_str()[0];
+        let b = s.as_str()[s.len() - 1];
+        if (a == '"' && b == '"') || (a == '\'' && b == '\'') {
+            return neon_json::jstr(neon_str::substr(s.as_str(), 1, s.len() - 1).as_str());
+        }
+    }
+    if s.as_str() == "true" || s.as_str() == "True" || s.as_str() == "TRUE" {
+        return neon_json::jbool(true);
+    }
+    if s.as_str() == "false" || s.as_str() == "False" || s.as_str() == "FALSE" {
+        return neon_json::jbool(false);
+    }
+    if s.as_str() == "[]" {
+        return neon_json::Json::Arr(Vec::new());
+    }
+    if s.as_str() == "{}" {
+        return neon_json::Json::Obj(Vec::new());
+    }
+    // flow list of scalars: [a, b]
+    if s.len() >= 2 && s.as_str()[0] == '[' && s.as_str()[s.len() - 1] == ']' {
+        let inner = neon_str::trim(neon_str::substr(s.as_str(), 1, s.len() - 1).as_str());
+        let mut items: Vec<neon_json::Json> = Vec::new();
+        if inner.len() > 0 {
+            let parts = neon_str::split_char(inner.as_str(), ',');
+            let n = parts.len();
+            let mut i: usize = 0;
+            while i < n {
+                items.push(yaml_scalar(neon_str::trim(parts[i].as_str()).as_str()));
+                i = i + 1;
+            }
+        }
+        return neon_json::Json::Arr(items);
+    }
+    neon_json::jstr(s.as_str())
+}
+
+fn parse_yaml_block(lines: &Vec<YLine>, start: usize, base: i32) -> (neon_json::Json, usize) {
+    if start >= lines.len() {
+        return (neon_json::Json::Obj(Vec::new()), start);
+    }
+    if lines[start].indent == base && lines[start].body.as_str().starts_with("- ") {
+        let mut items: Vec<neon_json::Json> = Vec::new();
+        let mut i = start;
+        while i < lines.len() && lines[i].indent == base && lines[i].body.as_str().starts_with("- ") {
+            let item_body = neon_str::trim(neon_str::slice_from(lines[i].body.as_str(), 2).as_str());
+            if item_body.len() == 0 {
+                let (child, ni) = parse_yaml_block(lines, i + 1, base + 2);
+                items.push(child);
+                i = ni;
+                continue;
+            }
+            if neon_str::find(item_body.as_str(), ":") >= 0 && !item_body.as_str().starts_with("http") {
+                let colon = neon_str::find(item_body.as_str(), ":");
+                let key = neon_str::trim(neon_str::substr(item_body.as_str(), 0, colon as usize).as_str());
+                let rest = neon_str::trim(neon_str::slice_from(item_body.as_str(), (colon as usize) + 1).as_str());
+                let mut fields: Vec<neon_json::Field> = Vec::new();
+                if rest.len() == 0 {
+                    if i + 1 < lines.len() && lines[i + 1].indent > base {
+                        let (nested, ni) = parse_yaml_block(lines, i + 1, lines[i + 1].indent);
+                        fields.push(neon_json::field(key.as_str(), nested));
+                        i = ni;
+                    } else {
+                        fields.push(neon_json::field(key.as_str(), neon_json::Json::Obj(Vec::new())));
+                        i = i + 1;
+                    }
+                } else {
+                    fields.push(neon_json::field(key.as_str(), yaml_scalar(rest.as_str())));
+                    i = i + 1;
+                }
+                while i < lines.len() && lines[i].indent > base {
+                    if lines[i].indent == base + 2 && !lines[i].body.as_str().starts_with("- ") {
+                        if neon_str::find(lines[i].body.as_str(), ":") < 0 {
+                            break;
+                        }
+                        let c2 = neon_str::find(lines[i].body.as_str(), ":");
+                        let k = neon_str::trim(neon_str::substr(lines[i].body.as_str(), 0, c2 as usize).as_str());
+                        let r = neon_str::trim(neon_str::slice_from(lines[i].body.as_str(), (c2 as usize) + 1).as_str());
+                        if r.len() == 0 {
+                            if i + 1 < lines.len() && lines[i + 1].indent > lines[i].indent {
+                                let (nested, ni) = parse_yaml_block(lines, i + 1, lines[i + 1].indent);
+                                fields.push(neon_json::field(k.as_str(), nested));
+                                i = ni;
+                            } else {
+                                fields.push(neon_json::field(k.as_str(), neon_json::Json::Obj(Vec::new())));
+                                i = i + 1;
+                            }
+                        } else {
+                            if i + 1 < lines.len() && lines[i + 1].indent > lines[i].indent && lines[i + 1].body.as_str().starts_with("- ") {
+                                let (nested, ni) = parse_yaml_block(lines, i + 1, lines[i + 1].indent);
+                                fields.push(neon_json::field(k.as_str(), nested));
+                                i = ni;
+                            } else {
+                                fields.push(neon_json::field(k.as_str(), yaml_scalar(r.as_str())));
+                                i = i + 1;
+                            }
+                        }
+                    } else if lines[i].body.as_str().starts_with("- ") && lines[i].indent >= base + 2 {
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+                items.push(neon_json::Json::Obj(fields));
+                continue;
+            }
+            items.push(yaml_scalar(item_body.as_str()));
+            i = i + 1;
+        }
+        return (neon_json::Json::Arr(items), i);
+    }
+
+    let mut fields: Vec<neon_json::Field> = Vec::new();
+    let mut i = start;
+    while i < lines.len() && lines[i].indent == base && !lines[i].body.as_str().starts_with("- ") {
+        let line = lines[i].body.as_str();
+        if neon_str::find(line, ":") < 0 {
+            i = i + 1;
+            continue;
+        }
+        let colon = neon_str::find(line, ":");
+        let key = neon_str::trim(neon_str::substr(line, 0, colon as usize).as_str());
+        let rest = neon_str::trim(neon_str::slice_from(line, (colon as usize) + 1).as_str());
+        if rest.len() > 0 {
+            fields.push(neon_json::field(key.as_str(), yaml_scalar(rest.as_str())));
+            i = i + 1;
+        } else {
+            if i + 1 >= lines.len() || lines[i + 1].indent <= base {
+                fields.push(neon_json::field(key.as_str(), neon_json::Json::Obj(Vec::new())));
+                i = i + 1;
+            } else {
+                let child_indent = lines[i + 1].indent;
+                let (nested, ni) = parse_yaml_block(lines, i + 1, child_indent);
+                fields.push(neon_json::field(key.as_str(), nested));
+                i = ni;
+            }
+        }
+    }
+    (neon_json::Json::Obj(fields), i)
+}
+
+fn parse_brief_yaml(text: &str) -> neon_json::Json {
+    let lines = yaml_lines(text);
+    if lines.len() == 0 {
+        return neon_json::Json::Obj(Vec::new());
+    }
+    let (root, _) = parse_yaml_block(&lines, 0, lines[0].indent);
+    if neon_json::is_obj(&root) {
+        root
+    } else {
+        neon_json::Json::Obj(Vec::new())
+    }
+}
+
+fn json_as_string_list(v: &neon_json::Json) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if neon_json::is_arr(v) {
+        let items = neon_json::arr_items(v);
+        let n = items.len();
+        let mut i: usize = 0;
+        while i < n {
+            out.push(neon_json::as_str(&items[i]));
+            i = i + 1;
+        }
+        return out;
+    }
+    out
+}
+
+fn json_truthy(v: &neon_json::Json) -> bool {
+    match v {
+        neon_json::Json::Null => false,
+        neon_json::Json::Bool(b) => b,
+        neon_json::Json::Num(s) => s.as_str() != "0" && s.as_str() != "0.0",
+        neon_json::Json::Str(s) => s.len() > 0,
+        neon_json::Json::Arr(items) => items.len() > 0,
+        neon_json::Json::Obj(fields) => fields.len() > 0,
+    }
+}
+
+fn json_is_true(v: &neon_json::Json) -> bool {
+    match v {
+        neon_json::Json::Bool(b) => b,
+        _ => false,
+    }
+}
+
+fn json_is_false(v: &neon_json::Json) -> bool {
+    match v {
+        neon_json::Json::Bool(b) => !b,
+        _ => false,
+    }
+}
+
+fn str_list_json(items: &Vec<String>) -> neon_json::Json {
+    let mut arr: Vec<neon_json::Json> = Vec::new();
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        arr.push(neon_json::jstr(items[i].as_str()));
+        i = i + 1;
+    }
+    neon_json::Json::Arr(arr)
+}
+
+fn obj_set(fields: &mut Vec<neon_json::Field>, key: &str, v: neon_json::Json) {
+    let n = fields.len();
+    let mut i: usize = 0;
+    while i < n {
+        if fields[i].k.as_str() == key {
+            fields[i].v = v;
+            return;
+        }
+        i = i + 1;
+    }
+    fields.push(neon_json::field(key, v));
+}
+
+fn consent_required_missing(c: &neon_json::Json) -> String {
+    let mut missing: Vec<String> = Vec::new();
+    let keys_n = 6;
+    let mut i = 0;
+    while i < keys_n {
+        let k = if i == 0 { "consent_id" }
+            else if i == 1 { "scope" }
+            else if i == 2 { "purpose" }
+            else if i == 3 { "categories_allowed" }
+            else if i == 4 { "source_class" }
+            else { "issued_at" };
+        if !neon_json::json_has(c, k) {
+            missing.push(String::from(k));
+        } else {
+            let v = neon_json::json_get(c, k);
+            match &v {
+                neon_json::Json::Null => missing.push(String::from(k)),
+                neon_json::Json::Str(s) => {
+                    if s.len() == 0 {
+                        missing.push(String::from(k));
+                    }
+                }
+                _ => {}
+            }
+        }
+        i = i + 1;
+    }
+    neon_str::join_str(&missing, ", ")
+}
+
+fn forbidden_scope(scope: &str) -> bool {
+    let s = neon_str::lower_ascii(neon_str::trim(scope).as_str());
+    s.as_str() == "global" || s.as_str() == "global_disable" || s.as_str() == "disable_privacy"
+        || s.as_str() == "all" || s.as_str() == "unrestricted" || s.as_str() == "bypass"
+}
+
+fn validate_consent(c: &neon_json::Json) -> (neon_json::Json, String) {
+    if !neon_json::is_obj(c) {
+        return (neon_json::Json::Null, String::from("NG-PRIVACY-020: consent must be an object"));
+    }
+    let missing = consent_required_missing(c);
+    if missing.len() > 0 {
+        return (neon_json::Json::Null, neon_str::cat2("NG-PRIVACY-021: consent missing required fields: ", missing.as_str()));
+    }
+    let scope_v = neon_json::json_get(c, "scope");
+    let scope = neon_str::lower_ascii(neon_str::trim(neon_json::as_str(&scope_v).as_str()).as_str());
+    if forbidden_scope(scope.as_str()) {
+        return (neon_json::Json::Null, String::from("NG-PRIVACY-022: global privacy disable / unrestricted consent is forbidden; use purpose_bound consent only"));
+    }
+    if scope.as_str() != "purpose_bound" && scope.as_str() != "purpose-bound" && scope.as_str() != "single_purpose" {
+        return (neon_json::Json::Null, String::from("NG-PRIVACY-023: consent.scope must be purpose_bound (never a global disable switch)"));
+    }
+    let allowed = neon_json::json_get(c, "categories_allowed");
+    if !neon_json::is_arr(&allowed) {
+        return (neon_json::Json::Null, String::from("NG-PRIVACY-024: consent.categories_allowed must be an array"));
+    }
+    let mut fields = neon_json::obj_fields(c);
+    obj_set(&mut fields, "scope", neon_json::jstr("purpose_bound"));
+    if !neon_json::json_has(c, "revoked") {
+        fields.push(neon_json::field("revoked", neon_json::jbool(false)));
+    }
+    (neon_json::Json::Obj(fields), String::new())
+}
+
+fn default_learning_ledger() -> neon_json::Json {
+    let mut fields: Vec<neon_json::Field> = Vec::new();
+    fields.push(neon_json::field("location", neon_json::jstr("local_operator_selected_path")));
+    fields.push(neon_json::field("default_path", neon_json::jstr("out/neon-genie/learning-ledger.jsonl")));
+    fields.push(neon_json::field("auto_apply_forbidden", neon_json::jbool(true)));
+    fields.push(neon_json::field("ships_with_skill", neon_json::jbool(false)));
+    fields.push(neon_json::field("disclosure", neon_json::jstr("Learning ledger entries are local operator artifacts under the chosen output path; they are never auto-applied to the skill corpus and must not contain raw secrets or private source payloads.")));
+    neon_json::Json::Obj(fields)
+}
+
+fn default_privacy_context(artifact_path: &str, mode: &str, domains: &Vec<String>, tools: &Vec<String>, tools_set: bool, consents: &Vec<neon_json::Json>) -> (neon_json::Json, String) {
+    if !mode_ok(mode) {
+        return (neon_json::Json::Null, String::from("privacy mode must be local_only, external_research_allowed, or custom"));
+    }
+    let allowed = mode == "external_research_allowed";
+    let mut tool_list: Vec<String> = Vec::new();
+    if tools_set {
+        let n = tools.len();
+        let mut i: usize = 0;
+        while i < n {
+            tool_list.push(String::from(tools[i].as_str()));
+            i = i + 1;
+        }
+    } else if allowed {
+        tool_list.push(String::from("web_search"));
+    }
+    let mut egress: Vec<neon_json::Field> = Vec::new();
+    egress.push(neon_json::field("allowed", neon_json::jbool(allowed)));
+    egress.push(neon_json::field("approved_domains", str_list_json(domains)));
+    egress.push(neon_json::field("approved_tool_classes", str_list_json(&tool_list)));
+
+    let mut consent_arr: Vec<neon_json::Json> = Vec::new();
+    let cn = consents.len();
+    let mut ci: usize = 0;
+    while ci < cn {
+        consent_arr.push(neon_json::clone_json(&consents[ci]));
+        ci = ci + 1;
+    }
+
+    let deletion = neon_str::cat3("Delete the operator-selected output directory: ", artifact_path, ".");
+
+    let mut fields: Vec<neon_json::Field> = Vec::new();
+    fields.push(neon_json::field("contract_version", neon_json::jstr("1.0.0")));
+    fields.push(neon_json::field("mode", neon_json::jstr(mode)));
+    fields.push(neon_json::field("telemetry", neon_json::jstr("disabled")));
+    fields.push(neon_json::field("training_use", neon_json::jstr("none_by_neon_genie")));
+    fields.push(neon_json::field("egress", neon_json::Json::Obj(egress)));
+    fields.push(neon_json::field("consents", neon_json::Json::Arr(consent_arr)));
+    fields.push(neon_json::field("deletion_instructions", neon_json::jstr(deletion.as_str())));
+    fields.push(neon_json::field("learning_ledger", default_learning_ledger()));
+    (neon_json::Json::Obj(fields), String::new())
+}
+
+fn resolve_from_brief(path: &str, artifact_path: &str) -> (neon_json::Json, String) {
+    if !neon_fs::is_file(path) {
+        return (neon_json::Json::Null, neon_str::cat3("FileNotFoundError: [Errno 2] No such file or directory: '", path, "'"));
+    }
+    let text = neon_fs::read_text(path);
+    let data = parse_brief_yaml(text.as_str());
+    let privacy_cfg = neon_json::json_get(&data, "privacy");
+    let research = neon_json::json_get(&data, "research");
+    let privacy_obj = if neon_json::is_obj(&privacy_cfg) { privacy_cfg } else { neon_json::Json::Obj(Vec::new()) };
+    let research_obj = if neon_json::is_obj(&research) { research } else { neon_json::Json::Obj(Vec::new()) };
+
+    let mut mode = String::from("");
+    let mut mode_set = false;
+    if neon_json::json_has(&privacy_obj, "mode") {
+        let mv = neon_json::json_get(&privacy_obj, "mode");
+        match &mv {
+            neon_json::Json::Null => {}
+            _ => {
+                mode = neon_json::as_str(&mv);
+                mode_set = mode.len() > 0;
+            }
+        }
+    }
+    let offline = neon_json::json_get(&research_obj, "offline");
+    let enabled = neon_json::json_get(&research_obj, "enabled");
+    if json_is_true(&offline) || json_is_false(&enabled) {
+        mode = String::from("local_only");
+        mode_set = true;
+    }
+    if !mode_set {
+        mode = String::from("local_only");
+    }
+    if !mode_ok(mode.as_str()) {
+        return (neon_json::Json::Null, neon_str::cat3("NG-PRIVACY-050: invalid privacy.mode in brief: '", mode.as_str(), "'"));
+    }
+    let dis = neon_json::json_get(&privacy_obj, "disable");
+    let disd = neon_json::json_get(&privacy_obj, "disabled");
+    let byp = neon_json::json_get(&privacy_obj, "bypass");
+    if json_truthy(&dis) || json_truthy(&disd) || json_truthy(&byp) {
+        return (neon_json::Json::Null, String::from("NG-PRIVACY-051: global privacy disable is forbidden; use purpose_bound consents"));
+    }
+    if neon_json::json_has(&privacy_obj, "scope") {
+        let sc = neon_json::as_str(&neon_json::json_get(&privacy_obj, "scope"));
+        if forbidden_scope(sc.as_str()) {
+            return (neon_json::Json::Null, String::from("NG-PRIVACY-051: global privacy disable is forbidden"));
+        }
+    }
+
+    let mut consents: Vec<neon_json::Json> = Vec::new();
+    if neon_json::json_has(&privacy_obj, "consents") {
+        let consents_raw = neon_json::json_get(&privacy_obj, "consents");
+        if neon_json::is_arr(&consents_raw) {
+            let items = neon_json::arr_items(&consents_raw);
+            let n = items.len();
+            let mut i: usize = 0;
+            while i < n {
+                let (vc, err) = validate_consent(&items[i]);
+                if err.len() > 0 {
+                    return (neon_json::Json::Null, err);
+                }
+                consents.push(vc);
+                i = i + 1;
+            }
+        }
+    }
+
+    let mut domains: Vec<String> = Vec::new();
+    if neon_json::json_has(&privacy_obj, "approved_domains") {
+        domains = json_as_string_list(&neon_json::json_get(&privacy_obj, "approved_domains"));
+    }
+    let mut tools: Vec<String> = Vec::new();
+    let mut tools_set = false;
+    if neon_json::json_has(&privacy_obj, "approved_tool_classes") {
+        let tv = neon_json::json_get(&privacy_obj, "approved_tool_classes");
+        match &tv {
+            neon_json::Json::Null => {}
+            _ => {
+                tools_set = true;
+                tools = json_as_string_list(&tv);
+            }
+        }
+    }
+    default_privacy_context(artifact_path, mode.as_str(), &domains, &tools, tools_set, &consents)
+}
+
+// ---------- Python repr for human output ----------
+
+fn py_repr_str(s: &str) -> String {
+    let mut o = String::from("'");
+    let n = s.len();
+    let mut i: usize = 0;
+    let mut has_single = false;
+    let mut has_double = false;
+    while i < n {
+        if s[i] == '\'' { has_single = true; }
+        if s[i] == '"' { has_double = true; }
+        i = i + 1;
+    }
+    let quote = if has_single && !has_double { '"' } else { '\'' };
+    o = String::from(char_to_string(quote));
+    i = 0;
+    while i < n {
+        let c = s[i];
+        if c == '\\' {
+            o.push_str("\\\\");
+        } else if c == quote {
+            o.push_str("\\");
+            o.push_str(char_to_string(c));
+        } else if c == '\n' {
+            o.push_str("\\n");
+        } else if c == '\r' {
+            o.push_str("\\r");
+        } else if c == '\t' {
+            o.push_str("\\t");
+        } else {
+            o.push_str(char_to_string(c));
+        }
+        i = i + 1;
+    }
+    o.push_str(char_to_string(quote));
+    o
+}
+
+fn py_repr(v: &neon_json::Json) -> String {
+    match v {
+        neon_json::Json::Null => String::from("None"),
+        neon_json::Json::Bool(b) => String::from(neon_str::py_bool(b)),
+        neon_json::Json::Num(s) => String::from(s.as_str()),
+        neon_json::Json::Str(s) => py_repr_str(s.as_str()),
+        neon_json::Json::Arr(items) => {
+            let mut o = String::from("[");
+            let n = items.len();
+            let mut i: usize = 0;
+            while i < n {
+                if i > 0 {
+                    o.push_str(", ");
+                }
+                o.push_str(py_repr(&items[i]).as_str());
+                i = i + 1;
+            }
+            o.push_str("]");
+            o
+        }
+        neon_json::Json::Obj(fields) => {
+            let mut o = String::from("{");
+            let n = fields.len();
+            let mut i: usize = 0;
+            while i < n {
+                if i > 0 {
+                    o.push_str(", ");
+                }
+                o.push_str(py_repr_str(fields[i].k.as_str()).as_str());
+                o.push_str(": ");
+                o.push_str(py_repr(&fields[i].v).as_str());
+                i = i + 1;
+            }
+            o.push_str("}");
+            o
+        }
+    }
+}
+
+fn title_key(k: &str) -> String {
+    let spaced = neon_str::replace_all(k, "_", " ");
+    let n = spaced.len();
+    let mut o = String::new();
+    let mut i: usize = 0;
+    let mut start = true;
+    while i < n {
+        let c = spaced.as_str()[i];
+        if c == ' ' {
+            o.push_str(" ");
+            start = true;
+        } else if start {
+            let b = c as u32;
+            if b >= 97 && b <= 122 {
+                o.push_str(char_to_string(char_from_u32(b - 32)));
+            } else {
+                o.push_str(char_to_string(c));
+            }
+            start = false;
+        } else {
+            let b = c as u32;
+            if b >= 65 && b <= 90 {
+                o.push_str(char_to_string(char_from_u32(b + 32)));
+            } else {
+                o.push_str(char_to_string(c));
+            }
+        }
+        i = i + 1;
+    }
+    o
+}
+
+fn print_human_value(v: &neon_json::Json) {
+    match v {
+        neon_json::Json::Str(s) => print(s.as_str()),
+        neon_json::Json::Bool(b) => print(neon_str::py_bool(b)),
+        neon_json::Json::Null => print("None"),
+        neon_json::Json::Num(s) => print(s.as_str()),
+        _ => print(py_repr(v).as_str()),
+    }
+}
+
+fn build_report(ctx: &neon_json::Json, artifact_root: &str) -> neon_json::Json {
+    let contract = neon_json::as_str(&neon_json::json_get(ctx, "contract_version"));
+    let mode = neon_str::upper_ascii(neon_json::as_str(&neon_json::json_get(ctx, "mode")).as_str());
+    let egress = neon_json::json_get(ctx, "egress");
+    let allowed = neon_json::as_bool_true(&neon_json::json_get(&egress, "allowed"));
+    let ext = if allowed { "ENABLED" } else { "DISABLED" };
+    let mut decisions: Vec<neon_json::Json> = Vec::new();
+    decisions.push(neon_json::jstr("ALLOW"));
+    decisions.push(neon_json::jstr("REDACT_THEN_ALLOW"));
+    decisions.push(neon_json::jstr("REQUEST_CONSENT"));
+    decisions.push(neon_json::jstr("BLOCK"));
+    let consents = neon_json::json_get(ctx, "consents");
+    let consents_out = if neon_json::is_arr(&consents) { consents } else { neon_json::Json::Arr(Vec::new()) };
+    let ledger = neon_json::json_get(ctx, "learning_ledger");
+    let deletion = neon_json::as_str(&neon_json::json_get(ctx, "deletion_instructions"));
+
+    let mut fields: Vec<neon_json::Field> = Vec::new();
+    fields.push(neon_json::field("privacy_contract", neon_json::jstr(contract.as_str())));
+    fields.push(neon_json::field("mode", neon_json::jstr(mode.as_str())));
+    fields.push(neon_json::field("artifact_root", neon_json::jstr(artifact_root)));
+    fields.push(neon_json::field("repository_telemetry", neon_json::jstr("DISABLED")));
+    fields.push(neon_json::field("external_research", neon_json::jstr(ext)));
+    fields.push(neon_json::field("egress_policy", egress));
+    fields.push(neon_json::field("egress_decisions", neon_json::Json::Arr(decisions)));
+    fields.push(neon_json::field("redaction_preflight", neon_json::jstr("AVAILABLE")));
+    fields.push(neon_json::field("purpose_bound_consents_only", neon_json::jbool(true)));
+    fields.push(neon_json::field("global_privacy_disable", neon_json::jstr("FORBIDDEN")));
+    fields.push(neon_json::field("known_host_providers", neon_json::jstr("NOT_COMPUTABLE")));
+    fields.push(neon_json::field("provider_retention", neon_json::jstr("NOT_COMPUTABLE")));
+    fields.push(neon_json::field("provider_processing", neon_json::jstr("NOT_COMPUTABLE")));
+    fields.push(neon_json::field("offline_enforcement", neon_json::jstr("REPOSITORY_ENFORCED")));
+    fields.push(neon_json::field("learning_ledger", ledger));
+    fields.push(neon_json::field("consents", consents_out));
+    fields.push(neon_json::field("deletion_instructions", neon_json::jstr(deletion.as_str())));
+    neon_json::Json::Obj(fields)
+}
+
+fn print_human(report: &neon_json::Json) {
+    let fields = neon_json::obj_fields(report);
+    let n = fields.len();
+    let mut i: usize = 0;
+    while i < n {
+        print(title_key(fields[i].k.as_str()).as_str());
+        print(": ");
+        print_human_value(&fields[i].v);
+        println("");
+        i = i + 1;
+    }
+}
+
+fn main() {
+    if wants_help() {
+        print_help();
+        return;
+    }
+    let bad = unrecognized();
+    if bad.len() > 0 {
+        print_usage_err();
+        eprint("privacy_diagnostics.py: error: unrecognized arguments: ");
+        eprintln(bad.as_str());
+        process_exit(2);
+    }
+    if flag_present("--out") && flag_val("--out").len() == 0 {
+        print_usage_err();
+        eprintln("privacy_diagnostics.py: error: argument --out: expected one argument");
+        process_exit(2);
+    }
+    if flag_present("--mode") && flag_val("--mode").len() == 0 {
+        print_usage_err();
+        eprintln("privacy_diagnostics.py: error: argument --mode: expected one argument");
+        process_exit(2);
+    }
+    if flag_present("--brief") && flag_val("--brief").len() == 0 {
+        print_usage_err();
+        eprintln("privacy_diagnostics.py: error: argument --brief: expected one argument");
+        process_exit(2);
+    }
+
+    let mut out = String::from("out/neon-genie/example");
+    if flag_present("--out") {
+        out = flag_val("--out");
+    }
+    let mut mode = String::from("local_only");
+    if flag_present("--mode") {
+        mode = flag_val("--mode");
+        if !mode_ok(mode.as_str()) {
+            print_usage_err();
+            eprint("privacy_diagnostics.py: error: argument --mode: invalid choice: '");
+            eprint(mode.as_str());
+            eprintln("' (choose from 'local_only', 'external_research_allowed', 'custom')");
+            process_exit(2);
+        }
+    }
+
+    let empty_domains: Vec<String> = Vec::new();
+    let empty_tools: Vec<String> = Vec::new();
+    let empty_consents: Vec<neon_json::Json> = Vec::new();
+    let mut ctx = neon_json::Json::Null;
+    let mut err = String::new();
+    if flag_present("--brief") {
+        let brief = flag_val("--brief");
+        let (c, e) = resolve_from_brief(brief.as_str(), out.as_str());
+        ctx = c;
+        err = e;
+    } else {
+        let (c, e) = default_privacy_context(out.as_str(), mode.as_str(), &empty_domains, &empty_tools, false, &empty_consents);
+        ctx = c;
+        err = e;
+    }
+    if err.len() > 0 {
+        eprintln(err.as_str());
+        process_exit(1);
+    }
+    let report = build_report(&ctx, out.as_str());
+    if has_flag("--json") {
+        println(neon_json::dumps_indent2(&report).as_str());
+    } else {
+        print_human(&report);
+    }
+}
