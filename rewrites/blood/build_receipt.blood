@@ -1,0 +1,449 @@
+// Blood port of scripts/build_receipt.py
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+mod neon_privacy;
+
+fn has_flag(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == flag {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn flag_val(flag: &str) -> String {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        let a = args_get(i);
+        if a == flag {
+            if i + 1 < n {
+                return String::from(args_get(i + 1));
+            }
+        }
+        let pref = neon_str::cat2(flag, "=");
+        if a.starts_with(pref.as_str()) {
+            return neon_str::slice_from(a, pref.len());
+        }
+        i = i + 1;
+    }
+    String::new()
+}
+
+fn flag_vals(flag: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        let a = args_get(i);
+        if a == flag {
+            if i + 1 < n {
+                out.push(String::from(args_get(i + 1)));
+                i = i + 1;
+            }
+        } else {
+            let pref = neon_str::cat2(flag, "=");
+            if a.starts_with(pref.as_str()) {
+                out.push(neon_str::slice_from(a, pref.len()));
+            }
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn split_csv(s: &str) -> Vec<String> {
+    let parts = neon_str::split_char(s, ',');
+    let mut out: Vec<String> = Vec::new();
+    let n = parts.len();
+    let mut i: usize = 0;
+    while i < n {
+        let t = neon_str::trim(parts[i].as_str());
+        if t.len() > 0 {
+            out.push(t);
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn contains_str(items: &Vec<String>, v: &str) -> bool {
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        if items[i].as_str() == v {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn str_arr(items: &Vec<String>) -> neon_json::Json {
+    let mut arr: Vec<neon_json::Json> = Vec::new();
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        arr.push(neon_json::jstr(items[i].as_str()));
+        i = i + 1;
+    }
+    neon_json::Json::Arr(arr)
+}
+
+fn fail(msg: &str) {
+    eprintln(msg);
+    process_exit(1);
+}
+
+fn required_dr_keys() -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    v.push(String::from("field"));
+    v.push(String::from("why_decision_critical"));
+    v.push(String::from("sensitivity"));
+    v.push(String::from("suggested_source"));
+    v.push(String::from("blocks_promotion"));
+    v.push(String::from("status"));
+    v
+}
+
+fn load_data_requests(path: &str) -> Vec<neon_json::Json> {
+    let text = neon_fs::read_text(path);
+    if !neon_json::parse_ok(text.as_str()) {
+        eprint("FAIL: cannot read data-requests ");
+        eprint(path);
+        eprintln(": invalid JSON");
+        process_exit(1);
+    }
+    let parsed = neon_json::parse(text.as_str());
+    let mut list: Vec<neon_json::Json> = Vec::new();
+    if neon_json::is_obj(&parsed) {
+        list.push(parsed);
+    } else if neon_json::is_arr(&parsed) {
+        list = neon_json::arr_items(&parsed);
+    } else {
+        eprint("FAIL: --data-requests must be a JSON object or array: ");
+        eprintln(path);
+        process_exit(1);
+    }
+    let keys = required_dr_keys();
+    let n = list.len();
+    let mut i: usize = 0;
+    while i < n {
+        if !neon_json::is_obj(&list[i]) {
+            eprint("FAIL: data-requests[");
+            eprint(int_to_string(i as i32));
+            eprintln("] must be an object");
+            process_exit(1);
+        }
+        let mut missing: Vec<String> = Vec::new();
+        let kn = keys.len();
+        let mut k: usize = 0;
+        while k < kn {
+            if !neon_json::json_has(&list[i], keys[k].as_str()) {
+                missing.push(String::from(keys[k].as_str()));
+            }
+            k = k + 1;
+        }
+        if missing.len() > 0 {
+            eprint("FAIL: data-requests[");
+            eprint(int_to_string(i as i32));
+            eprint("] missing required keys: ");
+            eprintln(neon_str::join_str(&missing, ", ").as_str());
+            process_exit(1);
+        }
+        i = i + 1;
+    }
+    list
+}
+
+fn print_help() {
+    println("usage: build_receipt.py [-h] [--profiles PROFILES] [--packet PACKET]");
+    println("                        [--input-hash INPUT_HASH] [--status STATUS]");
+    println("                        [--promotion-state PROMOTION_STATE] [--out OUT]");
+    println("                        [--not-computable NOT_COMPUTABLE]");
+    println("                        [--data-requests DATA_REQUESTS]");
+    println("                        [--privacy-mode {local_only,external_research_allowed,custom}]");
+    println("                        [--brief BRIEF] [--privacy-context PRIVACY_CONTEXT]");
+    println("                        [--external-actions EXTERNAL_ACTIONS]");
+    println("");
+    println("Build Neon Genie run receipt skeleton");
+}
+
+fn main() {
+    if has_flag("-h") || has_flag("--help") {
+        print_help();
+        return;
+    }
+    let root = neon_fs::skill_root();
+    let mut profiles_s = flag_val("--profiles");
+    if profiles_s.len() == 0 {
+        profiles_s = String::from("core");
+    }
+    let mut profiles = split_csv(profiles_s.as_str());
+    if !contains_str(&profiles, "core") {
+        let mut p2: Vec<String> = Vec::new();
+        p2.push(String::from("core"));
+        let n = profiles.len();
+        let mut i: usize = 0;
+        while i < n {
+            p2.push(String::from(profiles[i].as_str()));
+            i = i + 1;
+        }
+        profiles = p2;
+    }
+    if !contains_str(&profiles, "privacy") {
+        profiles.push(String::from("privacy"));
+    }
+
+    let packets = flag_vals("--packet");
+    let mut packet_fields: Vec<neon_json::Field> = Vec::new();
+    let pn = packets.len();
+    let mut pi: usize = 0;
+    while pi < pn {
+        if !neon_fs::is_file(packets[pi].as_str()) {
+            eprint("FAIL: packet not found: ");
+            eprintln(packets[pi].as_str());
+            process_exit(1);
+        }
+        packet_fields.push(neon_json::field(packets[pi].as_str(), neon_json::jstr(neon_fs::sha256_file(packets[pi].as_str()).as_str())));
+        pi = pi + 1;
+    }
+    let packet_hashes = neon_json::Json::Obj(packet_fields);
+
+    let mut requests: Vec<neon_json::Json> = Vec::new();
+    let dr = flag_val("--data-requests");
+    if dr.len() > 0 {
+        if !neon_fs::is_file(dr.as_str()) {
+            eprint("FAIL: data-requests not found: ");
+            eprintln(dr.as_str());
+            process_exit(1);
+        }
+        requests = load_data_requests(dr.as_str());
+    }
+
+    let vp = neon_fs::version_path(root.as_str());
+    let mut version = String::from("unknown");
+    if neon_fs::is_file(vp.as_str()) {
+        version = neon_str::trim(neon_fs::read_text(vp.as_str()).as_str());
+    }
+
+    let mut status = flag_val("--status");
+    if status.len() == 0 {
+        status = String::from("PROPOSED");
+    }
+    let mut promo = flag_val("--promotion-state");
+    if promo.len() == 0 {
+        promo = String::from("RAW_SIGNAL");
+    }
+
+    let mut material_fields: Vec<neon_json::Field> = Vec::new();
+    material_fields.push(neon_json::field("skill", neon_json::jstr("neon-genie")));
+    material_fields.push(neon_json::field("version", neon_json::jstr(version.as_str())));
+    material_fields.push(neon_json::field("profiles", str_arr(&profiles)));
+    material_fields.push(neon_json::field("packet_hashes", neon_json::clone_json(&packet_hashes)));
+    material_fields.push(neon_json::field("status", neon_json::jstr(status.as_str())));
+    material_fields.push(neon_json::field("promotion_state", neon_json::jstr(promo.as_str())));
+    let material = neon_json::Json::Obj(material_fields);
+    let content_hash = neon_fs::sha256_text(neon_json::dumps_compact_sorted(&material).as_str());
+
+    let mut input_hash = flag_val("--input-hash");
+    if input_hash.len() == 0 {
+        if pn > 0 {
+            input_hash = neon_fs::sha256_text(neon_json::dumps_sorted_spaced(&packet_hashes).as_str());
+        } else {
+            input_hash = String::from(content_hash.as_str());
+        }
+    }
+
+    let nc = split_csv(flag_val("--not-computable").as_str());
+
+    let mut open_blocking: Vec<neon_json::Json> = Vec::new();
+    let rn = requests.len();
+    let mut ri: usize = 0;
+    while ri < rn {
+        let st = neon_json::as_str(&neon_json::json_get(&requests[ri], "status"));
+        let bp = neon_json::json_get(&requests[ri], "blocks_promotion");
+        if st.as_str() == "open" && neon_json::as_bool_true(&bp) {
+            open_blocking.push(neon_json::clone_json(&requests[ri]));
+        }
+        ri = ri + 1;
+    }
+
+    let mut note = String::from("Packaging receipt only. Does not authorize spend, publish, or execution.");
+    if open_blocking.len() > 0 && status.as_str() == "PROPOSED" {
+        note.push_str(" Open blocking data requests present; do not promote until satisfied or waived.");
+    }
+
+    let out = flag_val("--out");
+    let mut artifact_path = String::from("out/neon-genie/example");
+    if out.len() > 0 {
+        artifact_path = neon_str::dirname(out.as_str());
+    }
+
+    let empty_d: Vec<String> = Vec::new();
+    let empty_t: Vec<String> = Vec::new();
+    let empty_c: Vec<neon_json::Json> = Vec::new();
+    let empty_w: Vec<String> = Vec::new();
+    let mut privacy_mode = flag_val("--privacy-mode");
+    let brief = flag_val("--brief");
+    let pctx = flag_val("--privacy-context");
+    let mut privacy = neon_privacy::default_privacy_context(artifact_path.as_str(), "local_only", &empty_d, &empty_t, false, &empty_c, &empty_w);
+
+    if pctx.len() > 0 {
+        if !neon_fs::is_file(pctx.as_str()) {
+            eprint("FAIL: privacy-context not found: ");
+            eprintln(pctx.as_str());
+            process_exit(1);
+        }
+        let txt = neon_fs::read_text(pctx.as_str());
+        if !neon_json::parse_ok(txt.as_str()) {
+            fail("FAIL: Expecting value: line 1 column 1 (char 0)");
+        }
+        privacy = neon_json::parse(txt.as_str());
+        let err = neon_privacy::assert_contract_version(&privacy);
+        if err.len() > 0 {
+            eprint("FAIL: ");
+            eprintln(neon_privacy::sanitize_error_message(err.as_str()).as_str());
+            process_exit(1);
+        }
+    } else if brief.len() > 0 {
+        if !neon_fs::is_file(brief.as_str()) {
+            eprint("FAIL: brief not found: ");
+            eprintln(brief.as_str());
+            process_exit(1);
+        }
+        privacy = neon_privacy::resolve_from_brief(brief.as_str(), artifact_path.as_str());
+        if privacy_mode.len() > 0 {
+            let egress = neon_json::json_get(&privacy, "egress");
+            let domains = neon_privacy::json_str_list(&neon_json::json_get(&egress, "approved_domains"));
+            let tools = neon_privacy::json_str_list(&neon_json::json_get(&egress, "approved_tool_classes"));
+            let consents = neon_json::arr_items(&neon_json::json_get(&privacy, "consents"));
+            privacy = neon_privacy::default_privacy_context(artifact_path.as_str(), privacy_mode.as_str(), &domains, &tools, true, &consents, &empty_w);
+        }
+    } else {
+        if privacy_mode.len() == 0 {
+            privacy_mode = String::from("local_only");
+        }
+        if privacy_mode.as_str() != "local_only" && privacy_mode.as_str() != "external_research_allowed" && privacy_mode.as_str() != "custom" {
+            eprintln("build_receipt.py: error: argument --privacy-mode: invalid choice");
+            process_exit(2);
+        }
+        privacy = neon_privacy::default_privacy_context(artifact_path.as_str(), privacy_mode.as_str(), &empty_d, &empty_t, false, &empty_c, &empty_w);
+    }
+
+    let ext = flag_val("--external-actions");
+    if ext.len() > 0 {
+        if !neon_fs::is_file(ext.as_str()) {
+            eprint("FAIL: external-actions not found: ");
+            eprintln(ext.as_str());
+            process_exit(1);
+        }
+        let txt = neon_fs::read_text(ext.as_str());
+        if !neon_json::parse_ok(txt.as_str()) {
+            fail("FAIL: invalid external-actions JSON");
+        }
+        let parsed = neon_json::parse(txt.as_str());
+        if !neon_json::is_arr(&parsed) {
+            eprintln("FAIL: --external-actions must be a JSON array");
+            process_exit(1);
+        }
+        let items = neon_json::arr_items(&parsed);
+        let mut validated: Vec<neon_json::Json> = Vec::new();
+        let mut i: usize = 0;
+        while i < items.len() {
+            let e = neon_privacy::validate_external_action(&items[i]);
+            if e.len() > 0 {
+                eprint("FAIL: ");
+                eprintln(neon_privacy::sanitize_error_message(e.as_str()).as_str());
+                process_exit(1);
+            }
+            validated.push(neon_json::clone_json(&items[i]));
+            i = i + 1;
+        }
+        privacy = neon_privacy::set_obj_key(&privacy, "external_actions", neon_json::Json::Arr(validated));
+        let e2 = neon_privacy::assert_envelope_privacy(&privacy);
+        if e2.len() > 0 {
+            eprint("FAIL: ");
+            eprintln(neon_privacy::sanitize_error_message(e2.as_str()).as_str());
+            process_exit(1);
+        }
+    } else {
+        let e2 = neon_privacy::assert_envelope_privacy(&privacy);
+        if e2.len() > 0 {
+            eprint("FAIL: ");
+            eprintln(neon_privacy::sanitize_error_message(e2.as_str()).as_str());
+            process_exit(1);
+        }
+    }
+
+    let pfields = neon_privacy::privacy_receipt_fields(&privacy);
+    let external_actions = neon_privacy::enumerate_external_actions(&privacy);
+
+    let mut claims: Vec<neon_json::Field> = Vec::new();
+    claims.push(neon_json::field("OBSERVED", neon_json::Json::Arr(Vec::new())));
+    claims.push(neon_json::field("INFERRED", neon_json::Json::Arr(Vec::new())));
+    claims.push(neon_json::field("SPECULATIVE", neon_json::Json::Arr(Vec::new())));
+    claims.push(neon_json::field("NOT_COMPUTABLE", str_arr(&nc)));
+
+    let mut req_arr: Vec<neon_json::Json> = Vec::new();
+    ri = 0;
+    while ri < requests.len() {
+        req_arr.push(neon_json::clone_json(&requests[ri]));
+        ri = ri + 1;
+    }
+
+    let mut receipt_fields: Vec<neon_json::Field> = Vec::new();
+    receipt_fields.push(neon_json::field("status", neon_json::jstr(status.as_str())));
+    receipt_fields.push(neon_json::field("profiles_loaded", str_arr(&profiles)));
+    receipt_fields.push(neon_json::field("claims_by_label", neon_json::Json::Obj(claims)));
+    receipt_fields.push(neon_json::field("not_computable_fields", str_arr(&nc)));
+    receipt_fields.push(neon_json::field("promotion_state", neon_json::jstr(promo.as_str())));
+    receipt_fields.push(neon_json::field("human_review_required", neon_json::jbool(true)));
+    receipt_fields.push(neon_json::field("authority", neon_json::jstr("advisory_only")));
+    receipt_fields.push(neon_json::field("grants_execution", neon_json::jbool(false)));
+    receipt_fields.push(neon_json::field("skill_version", neon_json::jstr(version.as_str())));
+    receipt_fields.push(neon_json::field("input_hash", neon_json::jstr(input_hash.as_str())));
+    receipt_fields.push(neon_json::field("output_hash", neon_json::jstr(content_hash.as_str())));
+    receipt_fields.push(neon_json::field("packet_hashes", packet_hashes));
+    receipt_fields.push(neon_json::field("generated_at", neon_json::jstr(neon_fs::utc_now().as_str())));
+    receipt_fields.push(neon_json::field("generator", neon_json::jstr("scripts/build_receipt.py")));
+    receipt_fields.push(neon_json::field("note", neon_json::jstr(note.as_str())));
+    receipt_fields.push(neon_json::field("data_requests", neon_json::Json::Arr(req_arr)));
+    receipt_fields.push(neon_json::field("open_blocking_requests", neon_json::Json::Arr(open_blocking)));
+    receipt_fields.push(neon_json::field("research_attempts", neon_json::Json::Arr(Vec::new())));
+    receipt_fields.push(neon_json::field("evidence_protocol", neon_json::jstr("find_request_not_computable")));
+    let pfn = pfields.len();
+    let mut pfi: usize = 0;
+    while pfi < pfn {
+        if pfields[pfi].k.as_str() == "external_actions" {
+            receipt_fields.push(neon_json::field("external_actions", neon_json::clone_json(&external_actions)));
+        } else {
+            receipt_fields.push(neon_json::field(pfields[pfi].k.as_str(), neon_json::clone_json(&pfields[pfi].v)));
+        }
+        pfi = pfi + 1;
+    }
+
+    let receipt = neon_json::Json::Obj(receipt_fields);
+    let secret_blob = neon_json::dumps_sorted_spaced(&receipt);
+    if neon_privacy::has_block_secret(secret_blob.as_str()) {
+        eprintln("FAIL: NG-PRIVACY-060: raw secret-like material must not appear in run-receipt");
+        process_exit(1);
+    }
+
+    let mut text = neon_json::dumps_indent2(&receipt);
+    text.push_str("\n");
+    if out.len() > 0 {
+        neon_fs::write_text(out.as_str(), text.as_str());
+        print("PASS: wrote receipt ");
+        println(out.as_str());
+        print("  output_hash: ");
+        println(content_hash.as_str());
+    } else {
+        print(text.as_str());
+    }
+}

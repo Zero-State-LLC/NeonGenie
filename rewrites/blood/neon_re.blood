@@ -1,0 +1,803 @@
+// Minimal regex subset for Neon Genie Blood ports.
+// Supports the patterns used by packet_compose / validate_packet:
+// literals, ., ^ $, *, +, ?, {n,m}, [...], (...), (?:...), (?P<n>...),
+// |, \d \s \w \b, IGNORECASE, MULTILINE, simple lookbehind.
+
+mod neon_str;
+
+struct ReMatch {
+    ok: bool,
+    start: usize,
+    end: usize,
+    groups: Vec<String>,
+    gstart: Vec<i32>,
+    gend: Vec<i32>,
+}
+
+struct ReProg {
+    pat: String,
+    icase: bool,
+    multiline: bool,
+    ngroups: i32,
+}
+
+fn empty_match() -> ReMatch {
+    ReMatch {
+        ok: false,
+        start: 0,
+        end: 0,
+        groups: Vec::new(),
+        gstart: Vec::new(),
+        gend: Vec::new(),
+    }
+}
+
+fn compile(pat: &str, icase: bool, multiline: bool) -> ReProg {
+    ReProg {
+        pat: String::from(pat),
+        icase: icase,
+        multiline: multiline,
+        ngroups: count_groups(pat),
+    }
+}
+
+fn count_groups(pat: &str) -> i32 {
+    let n = pat.len();
+    let mut i: usize = 0;
+    let mut g = 0;
+    while i < n {
+        if pat[i] == '\\' {
+            i = i + 2;
+            continue;
+        }
+        if pat[i] == '(' {
+            if i + 1 < n && pat[i + 1] == '?' {
+                if i + 2 < n && pat[i + 2] == 'P' {
+                    g = g + 1;
+                }
+            } else {
+                g = g + 1;
+            }
+        }
+        i = i + 1;
+    }
+    g
+}
+
+fn fold(c: char, icase: bool) -> char {
+    if !icase {
+        return c;
+    }
+    let b = c as u32;
+    if b >= 65 && b <= 90 {
+        return char_from_u32(b + 32);
+    }
+    c
+}
+
+fn is_digit(c: char) -> bool {
+    c >= '0' && c <= '9'
+}
+
+fn is_word(c: char) -> bool {
+    neon_str::is_word_byte(c)
+}
+
+fn is_space(c: char) -> bool {
+    neon_str::is_space_byte(c)
+}
+
+fn at(text: &str, i: usize) -> char {
+    if i < text.len() {
+        text[i]
+    } else {
+        '\0'
+    }
+}
+
+fn class_match(pat: &str, p0: usize, c: char, icase: bool) -> (bool, usize) {
+    // p points at '['
+    let mut p = p0;
+    p = p + 1;
+    let mut neg = false;
+    if p < pat.len() && pat[p] == '^' {
+        neg = true;
+        p = p + 1;
+    }
+    let mut hit = false;
+    let cf = fold(c, icase);
+    let n = pat.len();
+    while p < n && pat[p] != ']' {
+        let mut a = pat[p];
+        if a == '\\' && p + 1 < n {
+            p = p + 1;
+            a = unescape(pat[p]);
+            if pat[p] == 'd' {
+                if is_digit(c) { hit = true; }
+                p = p + 1;
+                continue;
+            }
+            if pat[p] == 's' {
+                if is_space(c) { hit = true; }
+                p = p + 1;
+                continue;
+            }
+            if pat[p] == 'w' {
+                if is_word(c) { hit = true; }
+                p = p + 1;
+                continue;
+            }
+            if pat[p] == 'n' { a = '\n'; }
+            if pat[p] == 't' { a = '\t'; }
+        }
+        p = p + 1;
+        if p + 1 < n && pat[p] == '-' && pat[p + 1] != ']' {
+            p = p + 1;
+            let mut b = pat[p];
+            if b == '\\' && p + 1 < n {
+                p = p + 1;
+                b = unescape(pat[p]);
+            }
+            p = p + 1;
+            let af = fold(a, icase);
+            let bf = fold(b, icase);
+            if cf >= af && cf <= bf {
+                hit = true;
+            }
+        } else {
+            if fold(a, icase) == cf {
+                hit = true;
+            }
+        }
+    }
+    if p < n && pat[p] == ']' {
+        p = p + 1;
+    }
+    if neg {
+        ( !hit && c != '\0' && c != '\n', p)
+    } else {
+        (hit, p)
+    }
+}
+
+fn unescape(c: char) -> char {
+    if c == 'n' { '\n' }
+    else if c == 't' { '\t' }
+    else if c == 'r' { '\r' }
+    else { c }
+}
+
+fn skip_group(pat: &str, p0: usize) -> usize {
+    // p at '('
+    let mut p = p0;
+    let n = pat.len();
+    let mut depth = 0;
+    while p < n {
+        if pat[p] == '\\' {
+            p = p + 2;
+            continue;
+        }
+        if pat[p] == '[' {
+            p = p + 1;
+            while p < n && pat[p] != ']' {
+                if pat[p] == '\\' { p = p + 1; }
+                p = p + 1;
+            }
+            if p < n { p = p + 1; }
+            continue;
+        }
+        if pat[p] == '(' { depth = depth + 1; }
+        if pat[p] == ')' {
+            depth = depth - 1;
+            p = p + 1;
+            if depth == 0 { return p; }
+            continue;
+        }
+        p = p + 1;
+    }
+    p
+}
+
+fn group_inner_start(pat: &str, p: usize) -> (usize, bool, i32) {
+    // returns (inner start, capturing, dummy)
+    let n = pat.len();
+    if p + 1 < n && pat[p + 1] == '?' {
+        if p + 2 < n && pat[p + 2] == ':' {
+            return (p + 3, false, 0);
+        }
+        if p + 2 < n && pat[p + 2] == 'P' {
+            // (?P<name>
+            let mut q = p + 3;
+            if q < n && pat[q] == '<' {
+                q = q + 1;
+                while q < n && pat[q] != '>' { q = q + 1; }
+                if q < n { q = q + 1; }
+            }
+            return (q, true, 0);
+        }
+        if p + 2 < n && (pat[p + 2] == '=' || pat[p + 2] == '!' || pat[p + 2] == '<') {
+            return (p + 3, false, 1);
+        }
+    }
+    (p + 1, true, 0)
+}
+
+fn find_alt(pat: &str, start: usize, end: usize) -> i32 {
+    let mut p = start;
+    let mut depth = 0;
+    while p < end {
+        if pat[p] == '\\' {
+            p = p + 2;
+            continue;
+        }
+        if pat[p] == '[' {
+            p = p + 1;
+            while p < end && pat[p] != ']' {
+                if pat[p] == '\\' { p = p + 1; }
+                p = p + 1;
+            }
+            if p < end { p = p + 1; }
+            continue;
+        }
+        if pat[p] == '(' { depth = depth + 1; p = p + 1; continue; }
+        if pat[p] == ')' { depth = depth - 1; p = p + 1; continue; }
+        if pat[p] == '|' && depth == 0 {
+            return p as i32;
+        }
+        p = p + 1;
+    }
+    -1
+}
+
+fn atom_end(pat: &str, p: usize) -> usize {
+    let n = pat.len();
+    if p >= n { return p; }
+    if pat[p] == '\\' {
+        return p + 2;
+    }
+    if pat[p] == '[' {
+        let r = class_match(pat, p, 'a', false);
+        return r.1;
+    }
+    if pat[p] == '(' {
+        return skip_group(pat, p);
+    }
+    p + 1
+}
+
+fn parse_quant(pat: &str, p: usize) -> (i32, i32, usize, bool) {
+    // min, max (-1 = inf), next pos, greedy
+    let n = pat.len();
+    if p >= n {
+        return (1, 1, p, true);
+    }
+    let c = pat[p];
+    if c == '*' {
+        if p + 1 < n && pat[p + 1] == '?' { return (0, -1, p + 2, false); }
+        return (0, -1, p + 1, true);
+    }
+    if c == '+' {
+        if p + 1 < n && pat[p + 1] == '?' { return (1, -1, p + 2, false); }
+        return (1, -1, p + 1, true);
+    }
+    if c == '?' {
+        if p + 1 < n && pat[p + 1] == '?' { return (0, 1, p + 2, false); }
+        return (0, 1, p + 1, true);
+    }
+    if c == '{' {
+        let mut q = p + 1;
+        let mut a = 0;
+        let mut has_a = false;
+        while q < n && is_digit(pat[q]) {
+            a = a * 10 + ((pat[q] as i32) - 48);
+            has_a = true;
+            q = q + 1;
+        }
+        let mut b = a;
+        let mut inf = false;
+        if q < n && pat[q] == ',' {
+            q = q + 1;
+            if q < n && is_digit(pat[q]) {
+                b = 0;
+                while q < n && is_digit(pat[q]) {
+                    b = b * 10 + ((pat[q] as i32) - 48);
+                    q = q + 1;
+                }
+            } else {
+                inf = true;
+            }
+        }
+        if q < n && pat[q] == '}' && has_a {
+            if inf { b = -1; }
+            let mut nxt = q + 1;
+            let mut greedy = true;
+            if nxt < n && pat[nxt] == '?' {
+                greedy = false;
+                nxt = nxt + 1;
+            }
+            return (a, b, nxt, greedy);
+        }
+    }
+    (1, 1, p, true)
+}
+
+struct Cursor {
+    t: usize,
+    p: usize,
+    ok: bool,
+    caps_s: Vec<i32>,
+    caps_e: Vec<i32>,
+    gi: i32,
+}
+
+fn copy_caps(src: &Vec<i32>) -> Vec<i32> {
+    let mut o: Vec<i32> = Vec::new();
+    let n = src.len();
+    let mut i: usize = 0;
+    while i < n {
+        o.push(src[i]);
+        i = i + 1;
+    }
+    o
+}
+
+fn match_from(text: &str, t0: usize, prog: &ReProg, p0: usize, p1: usize, caps_s: Vec<i32>, caps_e: Vec<i32>, gi: i32) -> Cursor {
+    match_alt(text, t0, prog, p0, p1, caps_s, caps_e, gi)
+}
+
+fn match_alt(text: &str, t0: usize, prog: &ReProg, p0: usize, p1: usize, caps_s: Vec<i32>, caps_e: Vec<i32>, gi: i32) -> Cursor {
+    let alt = find_alt(prog.pat.as_str(), p0, p1);
+    if alt < 0 {
+        return match_seq(text, t0, prog, p0, p1, caps_s, caps_e, gi);
+    }
+    let a = alt as usize;
+    let left = match_seq(text, t0, prog, p0, a, copy_caps(&caps_s), copy_caps(&caps_e), gi);
+    if left.ok {
+        return left;
+    }
+    match_alt(text, t0, prog, a + 1, p1, caps_s, caps_e, gi)
+}
+
+fn match_seq(text: &str, t0: usize, prog: &ReProg, p_start: usize, p1: usize, caps_s0: Vec<i32>, caps_e0: Vec<i32>, gi0: i32) -> Cursor {
+    let mut t = t0;
+    let mut p = p_start;
+    let mut caps_s = caps_s0;
+    let mut caps_e = caps_e0;
+    let mut gi = gi0;
+    let pat = prog.pat.as_str();
+    while p < p1 {
+        if pat[p] == '|' {
+            break;
+        }
+        // anchors
+        if pat[p] == '^' {
+            if prog.multiline {
+                if !(t == 0 || (t > 0 && text[t - 1] == '\n')) {
+                    return Cursor { t: t, p: p, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+                }
+            } else if t != 0 {
+                return Cursor { t: t, p: p, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+            }
+            p = p + 1;
+            continue;
+        }
+        if pat[p] == '$' {
+            if prog.multiline {
+                if !(t == text.len() || text[t] == '\n') {
+                    return Cursor { t: t, p: p, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+                }
+            } else if t != text.len() {
+                return Cursor { t: t, p: p, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+            }
+            p = p + 1;
+            continue;
+        }
+        let a0 = p;
+        let a1 = atom_end(pat, p);
+        let q = parse_quant(pat, a1);
+        let qmin = q.0;
+        let qmax = q.1;
+        let pnext = q.2;
+        let greedy = q.3;
+        // greedy: try max then backtrack; non-greedy tries min first
+        let mut max_try = qmax;
+        if max_try < 0 {
+            max_try = (text.len() - t + 1) as i32;
+        }
+        // collect successive atom matches
+        let mut ends: Vec<usize> = Vec::new();
+        let mut cap_stack_s: Vec<Vec<i32>> = Vec::new();
+        let mut cap_stack_e: Vec<Vec<i32>> = Vec::new();
+        let mut gi_stack: Vec<i32> = Vec::new();
+        ends.push(t);
+        cap_stack_s.push(copy_caps(&caps_s));
+        cap_stack_e.push(copy_caps(&caps_e));
+        gi_stack.push(gi);
+        let mut k = 0;
+        let mut cur_t = t;
+        let mut cur_s = copy_caps(&caps_s);
+        let mut cur_e = copy_caps(&caps_e);
+        let mut cur_gi = gi;
+        while k < max_try {
+            let one = match_atom(text, cur_t, prog, a0, a1, copy_caps(&cur_s), copy_caps(&cur_e), cur_gi);
+            if !one.ok {
+                break;
+            }
+            if one.t == cur_t && qmin == 0 && k > 0 {
+                break;
+            }
+            if one.t == cur_t && k + 1 > qmin {
+                // empty match; stop to avoid infinite loop
+                cur_t = one.t;
+                cur_s = one.caps_s;
+                cur_e = one.caps_e;
+                cur_gi = one.gi;
+                ends.push(cur_t);
+                cap_stack_s.push(copy_caps(&cur_s));
+                cap_stack_e.push(copy_caps(&cur_e));
+                gi_stack.push(cur_gi);
+                k = k + 1;
+                break;
+            }
+            cur_t = one.t;
+            cur_s = one.caps_s;
+            cur_e = one.caps_e;
+            cur_gi = one.gi;
+            ends.push(cur_t);
+            cap_stack_s.push(copy_caps(&cur_s));
+            cap_stack_e.push(copy_caps(&cur_e));
+            gi_stack.push(cur_gi);
+            k = k + 1;
+        }
+        if k < qmin {
+            return Cursor { t: t, p: p, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        if greedy {
+            let mut take = k;
+            while take >= qmin {
+                let rest = match_seq(
+                    text,
+                    ends[take as usize],
+                    prog,
+                    pnext,
+                    p1,
+                    copy_caps(&cap_stack_s[take as usize]),
+                    copy_caps(&cap_stack_e[take as usize]),
+                    gi_stack[take as usize],
+                );
+                if rest.ok {
+                    return rest;
+                }
+                take = take - 1;
+            }
+        } else {
+            let mut take = qmin;
+            while take <= k {
+                let rest = match_seq(
+                    text,
+                    ends[take as usize],
+                    prog,
+                    pnext,
+                    p1,
+                    copy_caps(&cap_stack_s[take as usize]),
+                    copy_caps(&cap_stack_e[take as usize]),
+                    gi_stack[take as usize],
+                );
+                if rest.ok {
+                    return rest;
+                }
+                take = take + 1;
+            }
+        }
+        return Cursor { t: t, p: p, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+    }
+    Cursor { t: t, p: p, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi }
+}
+
+fn match_atom(text: &str, t: usize, prog: &ReProg, a0: usize, a1: usize, caps_s_in: Vec<i32>, caps_e_in: Vec<i32>, gi: i32) -> Cursor {
+    let mut caps_s = caps_s_in;
+    let mut caps_e = caps_e_in;
+    let pat = prog.pat.as_str();
+    let icase = prog.icase;
+    if a0 >= pat.len() {
+        return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+    }
+    let c = pat[a0];
+    if c == '.' {
+        if t < text.len() && text[t] != '\n' {
+            return Cursor { t: t + 1, p: a1, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+    }
+    if c == '[' {
+        if t >= text.len() {
+            return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        let r = class_match(pat, a0, text[t], icase);
+        if r.0 {
+            return Cursor { t: t + 1, p: a1, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+    }
+    if c == '(' {
+        // lookbehind
+        if a0 + 2 < pat.len() && pat[a0 + 1] == '?' && pat[a0 + 2] == '<' {
+            let neg = a0 + 3 < pat.len() && pat[a0 + 3] == '!';
+            let inner = if neg { a0 + 4 } else { a0 + 3 };
+            let inner_end = a1 - 1;
+            // try match lookbehind ending at t
+            let mut ok_lb = false;
+            let mut s = 0;
+            if t < 64 { s = 0; } else { s = t - 64; }
+            let mut u = s;
+            while u <= t {
+                let m = match_seq(text, u, prog, inner, inner_end, copy_caps(&caps_s), copy_caps(&caps_e), gi);
+                if m.ok && m.t == t {
+                    ok_lb = true;
+                    break;
+                }
+                u = u + 1;
+            }
+            if neg { ok_lb = !ok_lb; }
+            if ok_lb {
+                return Cursor { t: t, p: a1, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi };
+            }
+            return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        let info = group_inner_start(pat, a0);
+        let inner = info.0;
+        let capturing = info.1;
+        let inner_end = a1 - 1;
+        let mut my_gi = gi;
+        if capturing {
+            my_gi = gi + 1;
+            while caps_s.len() <= my_gi as usize {
+                caps_s.push(-1);
+                caps_e.push(-1);
+            }
+            caps_s[my_gi as usize] = t as i32;
+        }
+        let m = match_alt(text, t, prog, inner, inner_end, caps_s, caps_e, my_gi);
+        if m.ok {
+            let mut cs = m.caps_s;
+            let mut ce = m.caps_e;
+            if capturing {
+                ce[my_gi as usize] = m.t as i32;
+            }
+            return Cursor { t: m.t, p: a1, ok: true, caps_s: cs, caps_e: ce, gi: m.gi };
+        }
+        return Cursor { t: t, p: a0, ok: false, caps_s: m.caps_s, caps_e: m.caps_e, gi: gi };
+    }
+    if c == '\\' && a0 + 1 < pat.len() {
+        let e = pat[a0 + 1];
+        if e == 'b' {
+            let left = t > 0 && is_word(text[t - 1]);
+            let right = t < text.len() && is_word(text[t]);
+            if left != right {
+                return Cursor { t: t, p: a1, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi };
+            }
+            return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        if e == 'B' {
+            let left = t > 0 && is_word(text[t - 1]);
+            let right = t < text.len() && is_word(text[t]);
+            if left == right {
+                return Cursor { t: t, p: a1, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi };
+            }
+            return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        if t >= text.len() && e != 'b' {
+            // class escapes still need a char
+        }
+        if e == 'd' {
+            if t < text.len() && is_digit(text[t]) {
+                return Cursor { t: t + 1, p: a1, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi };
+            }
+            return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        if e == 'D' {
+            if t < text.len() && !is_digit(text[t]) {
+                return Cursor { t: t + 1, p: a1, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi };
+            }
+            return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        if e == 's' {
+            if t < text.len() && is_space(text[t]) {
+                return Cursor { t: t + 1, p: a1, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi };
+            }
+            return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        if e == 'S' {
+            if t < text.len() && !is_space(text[t]) {
+                return Cursor { t: t + 1, p: a1, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi };
+            }
+            return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        if e == 'w' {
+            if t < text.len() && is_word(text[t]) {
+                return Cursor { t: t + 1, p: a1, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi };
+            }
+            return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        if e == 'W' {
+            if t < text.len() && !is_word(text[t]) {
+                return Cursor { t: t + 1, p: a1, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi };
+            }
+            return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        let lit = unescape(e);
+        if t < text.len() && fold(text[t], icase) == fold(lit, icase) {
+            return Cursor { t: t + 1, p: a1, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi };
+        }
+        return Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi };
+    }
+    // literal (may be multi-byte UTF-8 already as one Blood char? Blood indexes bytes)
+    if t < text.len() && fold(text[t], icase) == fold(c, icase) {
+        return Cursor { t: t + 1, p: a1, ok: true, caps_s: caps_s, caps_e: caps_e, gi: gi };
+    }
+    Cursor { t: t, p: a0, ok: false, caps_s: caps_s, caps_e: caps_e, gi: gi }
+}
+
+fn fill_match(text: &str, start: usize, cur: Cursor, ngroups: i32) -> ReMatch {
+    let mut groups: Vec<String> = Vec::new();
+    let mut gs: Vec<i32> = Vec::new();
+    let mut ge: Vec<i32> = Vec::new();
+    groups.push(neon_str::substr(text, start, cur.t));
+    gs.push(start as i32);
+    ge.push(cur.t as i32);
+    let mut i = 1;
+    while i <= ngroups {
+        if (i as usize) < cur.caps_s.len() && cur.caps_s[i as usize] >= 0 && cur.caps_e[i as usize] >= 0 {
+            let a = cur.caps_s[i as usize] as usize;
+            let b = cur.caps_e[i as usize] as usize;
+            groups.push(neon_str::substr(text, a, b));
+            gs.push(cur.caps_s[i as usize]);
+            ge.push(cur.caps_e[i as usize]);
+        } else {
+            groups.push(String::new());
+            gs.push(-1);
+            ge.push(-1);
+        }
+        i = i + 1;
+    }
+    ReMatch { ok: true, start: start, end: cur.t, groups: groups, gstart: gs, gend: ge }
+}
+
+fn search_from(prog: &ReProg, text: &str, start: usize) -> ReMatch {
+    let n = text.len();
+    let mut t = start;
+    while t <= n {
+        let mut cs: Vec<i32> = Vec::new();
+        let mut ce: Vec<i32> = Vec::new();
+        cs.push(t as i32);
+        ce.push(-1);
+        let m = match_alt(text, t, prog, 0, prog.pat.len(), cs, ce, 0);
+        if m.ok {
+            return fill_match(text, t, m, prog.ngroups);
+        }
+        t = t + 1;
+    }
+    empty_match()
+}
+
+fn search(prog: &ReProg, text: &str) -> ReMatch {
+    search_from(prog, text, 0)
+}
+
+fn match_start(prog: &ReProg, text: &str) -> ReMatch {
+    let mut cs: Vec<i32> = Vec::new();
+    let mut ce: Vec<i32> = Vec::new();
+    cs.push(0);
+    ce.push(-1);
+    let m = match_alt(text, 0, prog, 0, prog.pat.len(), cs, ce, 0);
+    if m.ok {
+        return fill_match(text, 0, m, prog.ngroups);
+    }
+    empty_match()
+}
+
+fn fullmatch(prog: &ReProg, text: &str) -> bool {
+    let m = match_start(prog, text);
+    m.ok && m.end == text.len()
+}
+
+fn finditer(prog: &ReProg, text: &str) -> Vec<ReMatch> {
+    let mut out: Vec<ReMatch> = Vec::new();
+    let n = text.len();
+    let mut t: usize = 0;
+    while t <= n {
+        let m = search_from(prog, text, t);
+        if !m.ok {
+            break;
+        }
+        out.push(ReMatch {
+            ok: true,
+            start: m.start,
+            end: m.end,
+            groups: m.groups,
+            gstart: m.gstart,
+            gend: m.gend,
+        });
+        if m.end == m.start {
+            t = m.end + 1;
+        } else {
+            t = m.end;
+        }
+        if t == m.start && m.end == m.start {
+            t = t + 1;
+        }
+    }
+    out
+}
+
+fn group(m: &ReMatch, i: i32) -> String {
+    if i >= 0 && (i as usize) < m.groups.len() {
+        String::from(m.groups[i as usize].as_str())
+    } else {
+        String::new()
+    }
+}
+
+fn group_or(m: &ReMatch, a: i32, b: i32) -> String {
+    let ga = group(m, a);
+    if ga.len() > 0 {
+        ga
+    } else {
+        group(m, b)
+    }
+}
+
+fn search_str(pat: &str, text: &str, icase: bool) -> bool {
+    let p = compile(pat, icase, false);
+    search(&p, text).ok
+}
+
+fn findall_group1(pat: &str, text: &str, icase: bool) -> Vec<String> {
+    let p = compile(pat, icase, false);
+    let ms = finditer(&p, text);
+    let mut out: Vec<String> = Vec::new();
+    let n = ms.len();
+    let mut i: usize = 0;
+    while i < n {
+        if ms[i].groups.len() > 1 {
+            out.push(String::from(ms[i].groups[1].as_str()));
+        } else {
+            out.push(String::from(ms[i].groups[0].as_str()));
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn findall_whole(pat: &str, text: &str, icase: bool) -> Vec<String> {
+    let p = compile(pat, icase, false);
+    let ms = finditer(&p, text);
+    let mut out: Vec<String> = Vec::new();
+    let n = ms.len();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(String::from(ms[i].groups[0].as_str()));
+        i = i + 1;
+    }
+    out
+}
+
+fn sub(pat: &str, repl: &str, text: &str, icase: bool) -> String {
+    let p = compile(pat, icase, false);
+    let ms = finditer(&p, text);
+    if ms.len() == 0 {
+        return String::from(text);
+    }
+    let mut o = String::new();
+    let mut last: usize = 0;
+    let n = ms.len();
+    let mut i: usize = 0;
+    while i < n {
+        o.push_str(neon_str::substr(text, last, ms[i].start).as_str());
+        o.push_str(repl);
+        last = ms[i].end;
+        i = i + 1;
+    }
+    o.push_str(neon_str::substr(text, last, text.len()).as_str());
+    o
+}

@@ -1,0 +1,504 @@
+// Blood port of scripts/validate_hermes_skill.py
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+
+fn has_arg(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == flag { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn add_err(errors: &mut Vec<String>, msg: String) {
+    errors.push(msg);
+}
+
+fn path_exists_any(root: &str, a: &str, b: &str) -> bool {
+    let pa = neon_fs::join2(root, a);
+    if neon_fs::path_exists(pa.as_str()) { return true; }
+    if b.len() == 0 { return false; }
+    let pb = neon_fs::join2(root, b);
+    neon_fs::path_exists(pb.as_str())
+}
+
+fn resolve_any2(root: &str, a: &str, b: &str) -> bool {
+    path_exists_any(root, a, b)
+}
+
+fn strip_scalar(v: &str) -> String {
+    neon_str::strip_quotes(v)
+}
+
+fn parse_frontmatter(text: &str, errors: &mut Vec<String>) -> Vec<String> {
+    // returns pairs key=value plus _hermes_tags and _hermes_related as markers
+    let mut fields: Vec<String> = Vec::new();
+    if text.len() >= 3 {
+        let b = text.as_bytes();
+        if b[0] == 239u8 && b[1] == 187u8 && b[2] == 191u8 {
+            add_err(errors, String::from("SKILL.md frontmatter must start at byte 0 (BOM present)"));
+            return fields;
+        }
+    }
+    if !text.starts_with("---\n") {
+        add_err(errors, String::from("SKILL.md must begin with YAML frontmatter"));
+        return fields;
+    }
+    let end = neon_str::find_from(text, "\n---\n", 4);
+    if end < 0 {
+        add_err(errors, String::from("SKILL.md frontmatter is not closed"));
+        return fields;
+    }
+    let block = neon_str::substr(text, 4, end as usize);
+    let lines = neon_str::split_lines(block.as_str());
+    let mut in_hermes = false;
+    let mut hermes_indent = 0;
+    let mut i: usize = 0;
+    let mut saw_hermes = false;
+    while i < lines.len() {
+        let line = lines[i].as_str();
+        let trimmed = neon_str::trim(line);
+        if trimmed.len() == 0 || trimmed.as_str().starts_with("#") {
+            i = i + 1;
+            continue;
+        }
+        let indent = line.len() - neon_str::ltrim(line).len();
+        if in_hermes && indent <= hermes_indent {
+            in_hermes = false;
+        }
+        if in_hermes && trimmed.as_str().contains(":") {
+            let parts = neon_str::split_char(trimmed.as_str(), ':');
+            // only first colon
+            let key = neon_str::trim(parts[0].as_str());
+            fields.push(neon_str::cat2("_hermes.", key.as_str()));
+            saw_hermes = true;
+            i = i + 1;
+            continue;
+        }
+        if indent == 0 && trimmed.as_str().contains(":") {
+            let idx = neon_str::find(trimmed.as_str(), ":");
+            let key = neon_str::trim(neon_str::substr(trimmed.as_str(), 0, idx as usize).as_str());
+            let val = neon_str::trim(neon_str::slice_from(trimmed.as_str(), (idx as usize) + 1).as_str());
+            fields.push(neon_str::cat3(key.as_str(), "=", strip_scalar(val.as_str()).as_str()));
+            i = i + 1;
+            continue;
+        }
+        if trimmed.as_str() == "hermes:" || trimmed.as_str().starts_with("hermes:") {
+            in_hermes = true;
+            hermes_indent = indent;
+            saw_hermes = true;
+            i = i + 1;
+            continue;
+        }
+        i = i + 1;
+    }
+    if saw_hermes {
+        fields.push(String::from("_hermes=1"));
+    }
+    fields
+}
+
+fn field_get(fields: &Vec<String>, key: &str) -> String {
+    let pref = neon_str::cat2(key, "=");
+    let mut i: usize = 0;
+    while i < fields.len() {
+        if fields[i].as_str().starts_with(pref.as_str()) {
+            return neon_str::slice_from(fields[i].as_str(), pref.len());
+        }
+        i = i + 1;
+    }
+    String::new()
+}
+
+fn field_has(fields: &Vec<String>, key: &str) -> bool {
+    let pref = neon_str::cat2(key, "=");
+    let mut i: usize = 0;
+    while i < fields.len() {
+        if fields[i].as_str() == key || fields[i].as_str().starts_with(pref.as_str()) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn marketing_hit(desc: &str) -> String {
+    let lower = neon_str::lower_ascii(desc);
+    let words: Vec<&str> = Vec::new();
+    let mut w: Vec<&str> = Vec::new();
+    w.push("powerful"); w.push("comprehensive"); w.push("seamless"); w.push("advanced");
+    w.push("cutting-edge"); w.push("state-of-the-art"); w.push("revolutionary"); w.push("robust");
+    let mut hits: Vec<String> = Vec::new();
+    let mut i: usize = 0;
+    while i < w.len() {
+        if neon_str::word_boundary_find(lower.as_str(), w[i]) {
+            hits.push(String::from(w[i]));
+        }
+        i = i + 1;
+    }
+    neon_str::join_str(&hits, ", ")
+}
+
+fn count_char(s: &str, ch: char) -> i32 {
+    let mut n = 0;
+    let mut i: usize = 0;
+    while i < s.len() {
+        if s[i] == ch { n = n + 1; }
+        i = i + 1;
+    }
+    n
+}
+
+fn py_ast_ok(path: &str) -> String {
+    // returns empty on success, else error text matching Python SyntaxError string as closely as possible
+    let py = neon_fs::python_exe();
+    let out = neon_fs::tmp_path("ast");
+    let cmd = neon_str::cat4(
+        neon_str::shell_quote(py.as_str()).as_str(),
+        " -c ",
+        neon_str::shell_quote("import ast,sys; ast.parse(open(sys.argv[1],encoding='utf-8').read(), filename=sys.argv[1])").as_str(),
+        neon_str::cat2(" ", neon_str::shell_quote(path).as_str()).as_str(),
+    );
+    let redir = neon_str::cat4(cmd.as_str(), " >", neon_str::shell_quote(out.as_str()).as_str(), " 2>&1");
+    let code = system(redir.as_str());
+    if code == 0 {
+        file_delete(out.as_str());
+        return String::new();
+    }
+    let err = neon_fs::read_text(out.as_str());
+    file_delete(out.as_str());
+    // extract last line of traceback (the SyntaxError message)
+    let lines = neon_str::split_lines(err.as_str());
+    if lines.len() == 0 { return String::from("SyntaxError"); }
+    String::from(lines[lines.len() - 1].as_str())
+}
+
+fn referenced_paths(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let n = text.len();
+    let mut i: usize = 0;
+    while i < n {
+        if text[i] == '`' {
+            let start = i + 1;
+            let mut j = start;
+            while j < n && text[j] != '`' && text[j] != '\n' {
+                j = j + 1;
+            }
+            if j < n && text[j] == '`' {
+                let val = neon_str::substr(text, start, j);
+                let v = val.as_str();
+                let okpref = v.starts_with("profiles/") || v.starts_with("schemas/") || v.starts_with("references/") || v.starts_with("scripts/") || v.starts_with("evals/") || v.starts_with("templates/") || v.starts_with("examples/");
+                if okpref && !v.contains(" ") && !v.starts_with("/") {
+                    let mut cleaned = String::from(v);
+                    while cleaned.len() > 0 {
+                        let last = cleaned.as_str()[cleaned.len() - 1];
+                        if last == '.' || last == ',' || last == ';' || last == ':' {
+                            cleaned = neon_str::substr(cleaned.as_str(), 0, cleaned.len() - 1);
+                        } else { break; }
+                    }
+                    let mut exists = false;
+                    let mut k: usize = 0;
+                    while k < out.len() {
+                        if out[k].as_str() == cleaned.as_str() { exists = true; break; }
+                        k = k + 1;
+                    }
+                    if !exists { out.push(cleaned); }
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        i = i + 1;
+    }
+    neon_fs::sort_strings(&mut out);
+    out
+}
+
+fn main() {
+    let n = args_count();
+    let mut i = 1;
+    let mut help = false;
+    while i < n {
+        if args_get(i) == "-h" || args_get(i) == "--help" { help = true; }
+        i = i + 1;
+    }
+    if help {
+        println("Validate Neon Genie as a portable Hermes skill (stdlib only).");
+        println("Usage: python scripts/validate_hermes_skill.py [--repository]");
+        println("Exit 0 on PASS; non-zero on FAIL with reasons on stderr.");
+        return;
+    }
+    i = 1;
+    while i < n {
+        if args_get(i) != "--repository" {
+            eprintln("Unknown option; use --repository for CI validation");
+            process_exit(2);
+        }
+        i = i + 1;
+    }
+
+    let root = neon_fs::skill_root();
+    let mut errors: Vec<String> = Vec::new();
+    if has_arg("--repository") {
+        let wf = neon_fs::join2(root.as_str(), ".github/workflows/hermes-evals.yml");
+        if !neon_fs::is_file(wf.as_str()) {
+            add_err(&mut errors, String::from("Repository CI workflow missing: .github/workflows/hermes-evals.yml"));
+        }
+    }
+    let hub = neon_fs::is_hub_layout(root.as_str());
+    let skill_file = neon_fs::join2(root.as_str(), "SKILL.md");
+    if !neon_fs::is_file(skill_file.as_str()) {
+        eprintln("FAIL: SKILL.md missing");
+        process_exit(1);
+    }
+    let skill_text = neon_fs::read_text(skill_file.as_str());
+    let fields = parse_frontmatter(skill_text.as_str(), &mut errors);
+
+    let req: Vec<&str> = Vec::new();
+    let mut required: Vec<&str> = Vec::new();
+    required.push("author"); required.push("description"); required.push("license");
+    required.push("name"); required.push("platforms"); required.push("version");
+    let mut missing: Vec<String> = Vec::new();
+    let mut qi: usize = 0;
+    while qi < required.len() {
+        if !field_has(&fields, required[qi]) {
+            missing.push(String::from(required[qi]));
+        }
+        qi = qi + 1;
+    }
+    if missing.len() > 0 {
+        add_err(&mut errors, neon_str::cat2("Missing frontmatter fields: ", neon_str::join_str(&missing, ", ").as_str()));
+    }
+    if field_get(&fields, "name").as_str() != "neon-genie" {
+        add_err(&mut errors, String::from("Frontmatter name must be 'neon-genie'"));
+    }
+    let desc = field_get(&fields, "description");
+    let desc_t = neon_str::trim(desc.as_str());
+    if desc_t.len() == 0 {
+        add_err(&mut errors, String::from("Frontmatter description is empty"));
+    } else {
+        if desc_t.len() > 60 {
+            add_err(&mut errors, neon_str::cat4("Frontmatter description is ", int_to_string(desc_t.len() as i32), " chars; Hermes index truncates past 60 (57 + '...'). Keep one sentence that ends with a period.", ""));
+        }
+        if !desc_t.as_str().ends_with(".") {
+            add_err(&mut errors, String::from("Frontmatter description must end with a period"));
+        }
+        if count_char(desc_t.as_str(), '.') > 1 {
+            add_err(&mut errors, String::from("Frontmatter description must be one sentence"));
+        }
+        let hits = marketing_hit(desc_t.as_str());
+        if hits.len() > 0 {
+            add_err(&mut errors, neon_str::cat3("Frontmatter description contains marketing words: ['", hits.as_str(), "']"));
+        }
+    }
+    if !field_has(&fields, "_hermes") {
+        add_err(&mut errors, String::from("Missing frontmatter metadata.hermes.{tags, related_skills}"));
+    } else {
+        let mut mh: Vec<String> = Vec::new();
+        if !field_has(&fields, "_hermes.related_skills") { mh.push(String::from("related_skills")); }
+        if !field_has(&fields, "_hermes.tags") { mh.push(String::from("tags")); }
+        if mh.len() > 0 {
+            add_err(&mut errors, neon_str::cat2("Missing metadata.hermes fields: ", neon_str::join_str(&mh, ", ").as_str()));
+        }
+    }
+
+    let version_fm = field_get(&fields, "version");
+    let vp = neon_fs::version_path(root.as_str());
+    let mut version_file = String::new();
+    if neon_fs::is_file(vp.as_str()) {
+        version_file = neon_str::trim(neon_fs::read_text(vp.as_str()).as_str());
+    } else {
+        add_err(&mut errors, String::from("VERSION missing (also tried references/VERSION)"));
+    }
+    let mp = neon_fs::manifest_path(root.as_str());
+    let mut version_manifest = String::new();
+    let mut manifest = neon_json::Json::Obj(Vec::new());
+    if !neon_fs::is_file(mp.as_str()) {
+        add_err(&mut errors, String::from("manifest.json missing (also tried references/manifest.json)"));
+    } else {
+        let mt = neon_fs::read_text(mp.as_str());
+        if !neon_json::parse_ok(mt.as_str()) {
+            add_err(&mut errors, String::from("manifest.json invalid JSON: decode error"));
+        } else {
+            manifest = neon_json::parse(mt.as_str());
+            version_manifest = neon_json::as_str(&neon_json::json_get(&manifest, "version"));
+        }
+    }
+    if version_file.len() > 0 && version_fm.len() > 0 && version_file.as_str() != version_fm.as_str() {
+        add_err(&mut errors, neon_str::cat4("VERSION (", version_file.as_str(), ") != SKILL frontmatter version (", neon_str::cat2(version_fm.as_str(), ")").as_str()));
+    }
+    if version_file.len() > 0 && version_manifest.len() > 0 && version_file.as_str() != version_manifest.as_str() {
+        add_err(&mut errors, neon_str::cat4("VERSION (", version_file.as_str(), ") != manifest.json version (", neon_str::cat2(version_manifest.as_str(), ")").as_str()));
+    }
+    if version_fm.len() > 0 && version_manifest.len() > 0 && version_fm.as_str() != version_manifest.as_str() {
+        add_err(&mut errors, neon_str::cat4("SKILL frontmatter version (", version_fm.as_str(), ") != manifest.json version (", neon_str::cat2(version_manifest.as_str(), ")").as_str()));
+    }
+
+    // required paths
+    if !resolve_any2(root.as_str(), "SKILL.md", "") { add_err(&mut errors, String::from("Missing required path (any of): SKILL.md")); }
+    if !resolve_any2(root.as_str(), "manifest.json", "references/manifest.json") { add_err(&mut errors, String::from("Missing required path (any of): manifest.json, references/manifest.json")); }
+    if !resolve_any2(root.as_str(), "VERSION", "references/VERSION") { add_err(&mut errors, String::from("Missing required path (any of): VERSION, references/VERSION")); }
+    if !resolve_any2(root.as_str(), "references/hermes-runtime-contract.md", "") { add_err(&mut errors, String::from("Missing required path (any of): references/hermes-runtime-contract.md")); }
+    if !resolve_any2(root.as_str(), "references/CAPABILITY_MAP.md", "") { add_err(&mut errors, String::from("Missing required path (any of): references/CAPABILITY_MAP.md")); }
+    if !resolve_any2(root.as_str(), "references/GOLDEN_TESTS.md", "") { add_err(&mut errors, String::from("Missing required path (any of): references/GOLDEN_TESTS.md")); }
+    if !resolve_any2(root.as_str(), "references/anti-overclaim-patterns.md", "") { add_err(&mut errors, String::from("Missing required path (any of): references/anti-overclaim-patterns.md")); }
+    if !resolve_any2(root.as_str(), "references/post-seal-verification.md", "") { add_err(&mut errors, String::from("Missing required path (any of): references/post-seal-verification.md")); }
+    if !resolve_any2(root.as_str(), "profiles", "references/profiles") { add_err(&mut errors, String::from("Missing required path (any of): profiles, references/profiles")); }
+    if !resolve_any2(root.as_str(), "schemas", "references/schemas") { add_err(&mut errors, String::from("Missing required path (any of): schemas, references/schemas")); }
+    if !resolve_any2(root.as_str(), "schemas/data-request.schema.json", "references/schemas/data-request.schema.json") { add_err(&mut errors, String::from("Missing required path (any of): schemas/data-request.schema.json, references/schemas/data-request.schema.json")); }
+    if !resolve_any2(root.as_str(), "schemas/learning-ledger-entry.schema.json", "references/schemas/learning-ledger-entry.schema.json") { add_err(&mut errors, String::from("Missing required path (any of): schemas/learning-ledger-entry.schema.json, references/schemas/learning-ledger-entry.schema.json")); }
+    if !resolve_any2(root.as_str(), "templates/request.yaml", "") { add_err(&mut errors, String::from("Missing required path (any of): templates/request.yaml")); }
+    if !resolve_any2(root.as_str(), "evals", "examples/evals") { add_err(&mut errors, String::from("Missing required path (any of): evals, examples/evals")); }
+    if !resolve_any2(root.as_str(), "evals/rubric.md", "examples/evals/rubric.md") { add_err(&mut errors, String::from("Missing required path (any of): evals/rubric.md, examples/evals/rubric.md")); }
+    if !resolve_any2(root.as_str(), "examples/README.md", "") { add_err(&mut errors, String::from("Missing required path (any of): examples/README.md")); }
+
+    let scripts_needed: Vec<&str> = Vec::new();
+    let mut sn: Vec<&str> = Vec::new();
+    sn.push("scripts/paths.py"); sn.push("scripts/distribution_spine.py"); sn.push("scripts/check_behavioral_invariants.py");
+    sn.push("scripts/hermes_runtime_smoke.py"); sn.push("scripts/lineage.py"); sn.push("scripts/build_envelope.py");
+    sn.push("scripts/run_job.py"); sn.push("scripts/capabilities.py"); sn.push("scripts/reconcile_learning.py");
+    sn.push("scripts/release_check.py"); sn.push("scripts/validate_hermes_skill.py"); sn.push("scripts/neon_genie.py");
+    sn.push("scripts/validate_packet.py"); sn.push("scripts/route_profiles.py"); sn.push("scripts/build_receipt.py");
+    sn.push("scripts/run_fixture_invariants.py"); sn.push("scripts/audit_release_version.py"); sn.push("scripts/run_hermes_evals.py");
+    sn.push("scripts/check_transcripts.py"); sn.push("scripts/record_learning.py"); sn.push("scripts/recipe_run.py");
+    sn.push("scripts/recipe_common.py"); sn.push("scripts/recipe_product_audit.py"); sn.push("scripts/doctor.py");
+    let mut sni: usize = 0;
+    while sni < sn.len() {
+        if !resolve_any2(root.as_str(), sn[sni], "") {
+            add_err(&mut errors, neon_str::cat2("Missing required path (any of): ", sn[sni]));
+        }
+        sni = sni + 1;
+    }
+    if !resolve_any2(root.as_str(), "examples/fragmentation.brief.yaml", "") { add_err(&mut errors, String::from("Missing required path (any of): examples/fragmentation.brief.yaml")); }
+    if !resolve_any2(root.as_str(), "examples/zero-option-with-skills.brief.yaml", "") { add_err(&mut errors, String::from("Missing required path (any of): examples/zero-option-with-skills.brief.yaml")); }
+    if !resolve_any2(root.as_str(), "examples/packets/sample-opportunity.packet.json", "") { add_err(&mut errors, String::from("Missing required path (any of): examples/packets/sample-opportunity.packet.json")); }
+    if !resolve_any2(root.as_str(), "examples/packets/sample-commercial.packet.json", "") { add_err(&mut errors, String::from("Missing required path (any of): examples/packets/sample-commercial.packet.json")); }
+    if !resolve_any2(root.as_str(), "evals/transcripts/README.md", "examples/evals/transcripts/README.md") { add_err(&mut errors, String::from("Missing required path (any of): evals/transcripts/README.md, examples/evals/transcripts/README.md")); }
+    if !resolve_any2(root.as_str(), "evals/transcripts/rubric.md", "examples/evals/transcripts/rubric.md") { add_err(&mut errors, String::from("Missing required path (any of): evals/transcripts/rubric.md, examples/evals/transcripts/rubric.md")); }
+    if !resolve_any2(root.as_str(), "examples/commercial.brief.yaml", "") { add_err(&mut errors, String::from("Missing required path (any of): examples/commercial.brief.yaml")); }
+    if !resolve_any2(root.as_str(), "examples/audit.brief.yaml", "") { add_err(&mut errors, String::from("Missing required path (any of): examples/audit.brief.yaml")); }
+    if !resolve_any2(root.as_str(), "examples/agentic.brief.yaml", "") { add_err(&mut errors, String::from("Missing required path (any of): examples/agentic.brief.yaml")); }
+    if !resolve_any2(root.as_str(), "examples/memetic.brief.yaml", "") { add_err(&mut errors, String::from("Missing required path (any of): examples/memetic.brief.yaml")); }
+    if !resolve_any2(root.as_str(), "examples/evidence.brief.yaml", "") { add_err(&mut errors, String::from("Missing required path (any of): examples/evidence.brief.yaml")); }
+    if !resolve_any2(root.as_str(), "examples/opportunity.brief.yaml", "") { add_err(&mut errors, String::from("Missing required path (any of): examples/opportunity.brief.yaml")); }
+    if !resolve_any2(root.as_str(), "evals/transcripts/06-agentic-x402-misfit.md", "examples/evals/transcripts/06-agentic-x402-misfit.md") { add_err(&mut errors, String::from("Missing required path (any of): evals/transcripts/06-agentic-x402-misfit.md, examples/evals/transcripts/06-agentic-x402-misfit.md")); }
+    if !resolve_any2(root.as_str(), "evals/transcripts/07-memetic-cannot-promote.md", "examples/evals/transcripts/07-memetic-cannot-promote.md") { add_err(&mut errors, String::from("Missing required path (any of): evals/transcripts/07-memetic-cannot-promote.md, examples/evals/transcripts/07-memetic-cannot-promote.md")); }
+    if !resolve_any2(root.as_str(), "evals/transcripts/08-evidence-intelligence.md", "examples/evals/transcripts/08-evidence-intelligence.md") { add_err(&mut errors, String::from("Missing required path (any of): evals/transcripts/08-evidence-intelligence.md, examples/evals/transcripts/08-evidence-intelligence.md")); }
+    if !resolve_any2(root.as_str(), "evals/transcripts/09-opportunity-mining.md", "examples/evals/transcripts/09-opportunity-mining.md") { add_err(&mut errors, String::from("Missing required path (any of): evals/transcripts/09-opportunity-mining.md, examples/evals/transcripts/09-opportunity-mining.md")); }
+
+    if !hub {
+        let full_only: Vec<&str> = Vec::new();
+        let mut fo: Vec<&str> = Vec::new();
+        fo.push("QUICKSTART.md"); fo.push("docs/PREMIERE.md"); fo.push("docs/DEMO.md"); fo.push("install.sh");
+        fo.push("examples/gallery/README.md"); fo.push("distribution.yaml");
+        let mut foi: usize = 0;
+        while foi < fo.len() {
+            if !resolve_any2(root.as_str(), fo[foi], "") {
+                add_err(&mut errors, neon_str::cat2("Missing required path: ", fo[foi]));
+            }
+            foi = foi + 1;
+        }
+    }
+
+    let profiles = neon_json::arr_items(&neon_json::json_get(&manifest, "profiles"));
+    if profiles.len() == 0 {
+        add_err(&mut errors, String::from("manifest.json profiles must be a non-empty list"));
+    } else {
+        let pdir = neon_fs::profiles_dir(root.as_str());
+        let mut pri: usize = 0;
+        while pri < profiles.len() {
+            let name = neon_json::as_str(&profiles[pri]);
+            let p = neon_fs::join2(pdir.as_str(), neon_str::cat2(name.as_str(), ".md").as_str());
+            if !neon_fs::is_file(p.as_str()) {
+                add_err(&mut errors, neon_str::cat3("Profile listed in manifest but missing: ", name.as_str(), ".md"));
+            }
+            pri = pri + 1;
+        }
+    }
+
+    let refs = referenced_paths(skill_text.as_str());
+    let mut ri: usize = 0;
+    while ri < refs.len() {
+        let rel = refs[ri].as_str();
+        let target = neon_fs::join2(root.as_str(), rel);
+        if neon_fs::path_exists(target.as_str()) {
+            ri = ri + 1;
+            continue;
+        }
+        let mut alt_ok = false;
+        if rel.starts_with("schemas/") {
+            let alt = neon_fs::join2(root.as_str(), neon_str::cat2("references/", rel).as_str());
+            if neon_fs::path_exists(alt.as_str()) { alt_ok = true; }
+        } else if rel.starts_with("profiles/") {
+            let alt = neon_fs::join2(root.as_str(), neon_str::cat2("references/", rel).as_str());
+            if neon_fs::path_exists(alt.as_str()) { alt_ok = true; }
+        } else if rel.starts_with("evals/") {
+            let alt = neon_fs::join2(root.as_str(), neon_str::cat2("examples/", rel).as_str());
+            if neon_fs::path_exists(alt.as_str()) { alt_ok = true; }
+        }
+        if alt_ok {
+            ri = ri + 1;
+            continue;
+        }
+        if rel == "profiles" || rel == "profiles/" || rel == "schemas" || rel == "schemas/" || rel == "evals" || rel == "evals/" {
+            ri = ri + 1;
+            continue;
+        }
+        add_err(&mut errors, neon_str::cat2("SKILL.md references missing path: ", rel));
+        ri = ri + 1;
+    }
+
+    let scripts_dir = neon_fs::join2(root.as_str(), "scripts");
+    if neon_fs::is_dir(scripts_dir.as_str()) {
+        let pys = neon_fs::list_glob_ext(scripts_dir.as_str(), ".py");
+        let mut pi: usize = 0;
+        while pi < pys.len() {
+            let err = py_ast_ok(pys[pi].as_str());
+            if err.len() > 0 {
+                let rel = neon_str::cat2("scripts/", neon_str::basename(pys[pi].as_str()).as_str());
+                add_err(&mut errors, neon_str::cat4("Python compile failure: ", rel.as_str(), ": ", err.as_str()));
+            }
+            pi = pi + 1;
+        }
+    }
+
+    let scan_files: Vec<&str> = Vec::new();
+    let mut sf: Vec<&str> = Vec::new();
+    sf.push("SKILL.md"); sf.push("QUICKSTART.md"); sf.push("references/hermes-runtime-contract.md"); sf.push("README.md");
+    let mut si: usize = 0;
+    while si < sf.len() {
+        let path = neon_fs::join2(root.as_str(), sf[si]);
+        if neon_fs::is_file(path.as_str()) {
+            let text = neon_fs::read_text(path.as_str());
+            if text.as_str().contains("pip install -e") {
+                add_err(&mut errors, neon_str::cat3("Forbidden pattern 'pip install -e' in ", sf[si], ""));
+            }
+            if text.as_str().contains("/Users/") {
+                add_err(&mut errors, neon_str::cat3("Forbidden pattern '/Users/' in ", sf[si], ""));
+            }
+        }
+        si = si + 1;
+    }
+
+    if errors.len() > 0 {
+        eprintln("FAIL: Neon Genie skill validation");
+        let mut ei: usize = 0;
+        while ei < errors.len() {
+            eprint("  - ");
+            eprintln(errors[ei].as_str());
+            ei = ei + 1;
+        }
+        process_exit(1);
+    }
+    println("PASS: Neon Genie skill validation");
+    print("  root: ");
+    println(root.as_str());
+    if hub { println("  layout: hub"); } else { println("  layout: full"); }
+    print("  version: ");
+    if version_file.len() > 0 { println(version_file.as_str()); }
+    else if version_fm.len() > 0 { println(version_fm.as_str()); }
+    else { println(version_manifest.as_str()); }
+}

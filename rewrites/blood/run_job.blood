@@ -1,0 +1,362 @@
+// Blood port of scripts/run_job.py
+// Nested packaging stages stay on the Python originals.
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+
+fn has_flag(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == flag { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn flag_val(flag: &str) -> String {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        let a = args_get(i);
+        if a == flag {
+            if i + 1 < n { return String::from(args_get(i + 1)); }
+        }
+        let pref = neon_str::cat2(flag, "=");
+        if a.starts_with(pref.as_str()) {
+            return neon_str::slice_from(a, pref.len());
+        }
+        i = i + 1;
+    }
+    String::new()
+}
+
+fn fail(code: &str, msg: &str, exit_code: i32) {
+    eprint("FAIL: ");
+    eprint(code);
+    eprint(": ");
+    eprintln(msg);
+    process_exit(exit_code);
+}
+
+fn known_recipe(name: &str) -> bool {
+    name == "agentic" || name == "audit" || name == "capital-sprint" || name == "commercial"
+        || name == "evidence" || name == "fragmentation" || name == "memetic"
+        || name == "opportunity" || name == "product-audit" || name == "zero-option"
+        || name == "zero-option-executable"
+}
+
+fn recipes_csv() -> &'static str {
+    "agentic, audit, capital-sprint, commercial, evidence, fragmentation, memetic, opportunity, product-audit, zero-option, zero-option-executable"
+}
+
+fn infer_recipe(route: &neon_json::Json) -> String {
+    let selected = neon_json::arr_items(&neon_json::json_get(route, "selected"));
+    let hints_p = ["zero_option", "product_architecture", "fragmentation", "capital_sprint", "commercial", "audit_delivery", "agentic_services", "memetic", "evidence_intelligence", "opportunity_mining", "wayfinder_handoff"];
+    let hints_r = ["zero-option", "product-audit", "fragmentation", "capital-sprint", "commercial", "audit", "agentic", "memetic", "evidence", "opportunity", "product-audit"];
+    let mut h: usize = 0;
+    while h < 11 {
+        let mut i: usize = 0;
+        while i < selected.len() {
+            if neon_json::as_str(&selected[i]).as_str() == hints_p[h] && known_recipe(hints_r[h]) {
+                return String::from(hints_r[h]);
+            }
+            i = i + 1;
+        }
+        h = h + 1;
+    }
+    String::new()
+}
+
+fn py_cli(root: &str, args: &str) -> i32 {
+    let py = neon_fs::python_exe();
+    let cli = neon_fs::join2(neon_fs::join2(root, "scripts").as_str(), "neon_genie.py");
+    let cmd = neon_str::cat4(
+        "cd ", neon_str::shell_quote(root).as_str(), " && ",
+        neon_str::cat4(neon_str::shell_quote(py.as_str()).as_str(), " ", neon_str::shell_quote(cli.as_str()).as_str(), args).as_str(),
+    );
+    system(cmd.as_str())
+}
+
+fn py_cli_capture(root: &str, args: &str) -> String {
+    let py = neon_fs::python_exe();
+    let cli = neon_fs::join2(neon_fs::join2(root, "scripts").as_str(), "neon_genie.py");
+    let cmd = neon_str::cat4(
+        "cd ", neon_str::shell_quote(root).as_str(), " && ",
+        neon_str::cat4(neon_str::shell_quote(py.as_str()).as_str(), " ", neon_str::shell_quote(cli.as_str()).as_str(), args).as_str(),
+    );
+    neon_fs::capture(cmd.as_str())
+}
+
+fn write_hermes_next(out: &str, profiles: &Vec<String>, recipe: &str) {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(String::from("# Hermes next steps (judgment lives in SKILL.md)"));
+    lines.push(String::new());
+    lines.push(String::from("This directory was prepared by the **packaging CLI** (`do run`)."));
+    lines.push(String::from("It does **not** invent opportunities or rewrite product intent."));
+    lines.push(String::new());
+    lines.push(String::from("## Load the skill"));
+    lines.push(String::new());
+    lines.push(String::from("1. Open Hermes with Neon Genie loaded."));
+    lines.push(String::from("2. Follow OPEN → ALIGN → ASCEND → CLEAR → SEAL."));
+    lines.push(neon_str::cat3("3. Profiles suggested: `", neon_str::join_str(profiles, ", ").as_str(), "`."));
+    lines.push(String::from("4. Open `run-envelope.json` first when resuming this workspace."));
+    lines.push(String::new());
+    lines.push(String::from("## Authority"));
+    lines.push(String::new());
+    lines.push(String::from("- advisory_only — no spend, publish, contact, or repo mutation"));
+    lines.push(String::from("- Label claims: OBSERVED | INFERRED | SPECULATIVE | NOT_COMPUTABLE"));
+    lines.push(String::from("- Public gap → research; private gap → DataRequest"));
+    lines.push(String::new());
+    if recipe.len() > 0 {
+        lines.push(neon_str::cat3("Packaging recipe used: `", recipe, "`."));
+    } else {
+        lines.push(String::from("No full packet recipe ran — only route + receipt + envelope scaffold."));
+    }
+    let text = neon_str::cat2(neon_str::join_str(&lines, "\n").as_str(), "\n");
+    neon_fs::write_text(neon_fs::join2(out, "HERMES_NEXT.md").as_str(), text.as_str());
+}
+
+fn json_str_vec(v: &neon_json::Json) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if !neon_json::is_arr(v) { return out; }
+    let items = neon_json::arr_items(v);
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(neon_json::as_str(&items[i]));
+        i = i + 1;
+    }
+    out
+}
+
+fn stamp() -> String {
+    neon_str::trim(neon_fs::capture("date -u +%Y%m%dT%H%M%SZ").as_str())
+}
+
+fn print_help() {
+    println("usage: run_job.py [-h] [--brief BRIEF] [--text TEXT] [--recipe RECIPE]");
+    println("                  [--out OUT] [--packet PACKET] [--type PACKET_TYPE]");
+    println("                  [--validate] [--no-auto-recipe]");
+}
+
+fn main() {
+    if has_flag("-h") || has_flag("--help") {
+        print_help();
+        return;
+    }
+    let root = neon_fs::skill_root();
+    let brief_flag = flag_val("--brief");
+    let text = flag_val("--text");
+    let mut recipe = flag_val("--recipe");
+    let mut out = flag_val("--out");
+    let packet_flag = flag_val("--packet");
+    let packet_type = flag_val("--type");
+    let validate = has_flag("--validate");
+    let no_auto = has_flag("--no-auto-recipe");
+
+    if brief_flag.len() == 0 && text.len() == 0 && recipe.len() == 0 {
+        fail("NG-PKG-022", "provide --recipe and/or --brief and/or --text", 2);
+    }
+
+    if out.len() == 0 {
+        out = neon_fs::join2(root.as_str(), neon_str::cat2("out/neon-genie/run-", stamp().as_str()).as_str());
+    } else if !neon_fs::is_abs(out.as_str()) {
+        out = neon_fs::join2(root.as_str(), out.as_str());
+    }
+    neon_fs::mkdir_p(out.as_str());
+
+    let mut brief = String::from(brief_flag.as_str());
+    if brief.len() > 0 && !neon_fs::is_abs(brief.as_str()) {
+        brief = neon_fs::join2(root.as_str(), brief.as_str());
+    }
+
+    let mut route = neon_json::Json::Obj(Vec::new());
+    if brief.len() > 0 || text.len() > 0 {
+        if brief.len() > 0 {
+            if !neon_fs::is_file(brief.as_str()) {
+                fail("NG-PKG-023", neon_str::cat2("brief not found: ", brief.as_str()).as_str(), 1);
+            }
+            let captured = py_cli_capture(root.as_str(), neon_str::cat4(" do route --request ", neon_str::shell_quote(brief.as_str()).as_str(), " --json", "").as_str());
+            if !neon_json::parse_ok(captured.as_str()) {
+                fail("NG-ROUTE-001", "route failed", 1);
+            }
+            route = neon_json::parse(captured.as_str());
+        } else {
+            let captured = py_cli_capture(root.as_str(), neon_str::cat4(" do route --text ", neon_str::shell_quote(text.as_str()).as_str(), " --json", "").as_str());
+            if !neon_json::parse_ok(captured.as_str()) {
+                fail("NG-ROUTE-001", "route failed", 1);
+            }
+            route = neon_json::parse(captured.as_str());
+        }
+    }
+
+    if recipe.len() == 0 && !no_auto && neon_json::is_obj(&route) {
+        recipe = infer_recipe(&route);
+    }
+
+    if recipe.len() > 0 {
+        if !known_recipe(recipe.as_str()) {
+            fail("NG-PKG-024", neon_str::cat4("unknown recipe '", recipe.as_str(), "'; known: ", recipes_csv()).as_str(), 1);
+        }
+        let py = neon_fs::python_exe();
+        let script = neon_fs::join2(neon_fs::join2(root.as_str(), "scripts").as_str(), "recipe_run.py");
+        let cmd = neon_str::cat4(
+            "cd ", neon_str::shell_quote(root.as_str()).as_str(), " && ",
+            neon_str::cat4(
+                neon_str::shell_quote(py.as_str()).as_str(), " ",
+                neon_str::shell_quote(script.as_str()).as_str(),
+                neon_str::cat4(" --name ", neon_str::shell_quote(recipe.as_str()).as_str(), " --out ", neon_str::shell_quote(out.as_str()).as_str()).as_str(),
+            ).as_str(),
+        );
+        let code = system(cmd.as_str());
+        if code != 0 { process_exit(code); }
+        let mut profiles = json_str_vec(&neon_json::json_get(&route, "selected"));
+        let rp = neon_fs::join2(out.as_str(), "profile-route.json");
+        if profiles.len() == 0 && neon_fs::is_file(rp.as_str()) {
+            let rj = neon_json::parse(neon_fs::read_text(rp.as_str()).as_str());
+            profiles = json_str_vec(&neon_json::json_get(&rj, "selected"));
+        }
+        if profiles.len() == 0 {
+            profiles.push(String::from("core"));
+        }
+        write_hermes_next(out.as_str(), &profiles, recipe.as_str());
+        if packet_flag.len() > 0 && validate {
+            let mut p = String::from(packet_flag.as_str());
+            if !neon_fs::is_abs(p.as_str()) {
+                p = neon_fs::join2(root.as_str(), packet_flag.as_str());
+            }
+            let mut t = String::from(packet_type.as_str());
+            if t.len() == 0 { t = String::from("opportunity"); }
+            let vcmd = neon_str::cat4(" do validate --packet ", neon_str::shell_quote(p.as_str()).as_str(), " --type ", t.as_str());
+            if py_cli(root.as_str(), vcmd.as_str()) != 0 {
+                fail("NG-SCHEMA-010", "validate failed", 1);
+            }
+        }
+        print("PASS: do run (recipe=");
+        print(recipe.as_str());
+        println(")");
+        print("  out: ");
+        println(out.as_str());
+        print("  open: ");
+        println(neon_fs::join2(out.as_str(), "run-envelope.json").as_str());
+        return;
+    }
+
+    // scaffold
+    if !neon_json::json_has(&route, "selected") {
+        let mut fields: Vec<neon_json::Field> = Vec::new();
+        let mut sel: Vec<neon_json::Json> = Vec::new();
+        sel.push(neon_json::jstr("core"));
+        fields.push(neon_json::field("selected", neon_json::Json::Arr(sel)));
+        fields.push(neon_json::field("note", neon_json::jstr("no route input")));
+        route = neon_json::Json::Obj(fields);
+    }
+    let mut profiles = json_str_vec(&neon_json::json_get(&route, "selected"));
+    if profiles.len() == 0 { profiles.push(String::from("core")); }
+    let mut route_txt = neon_json::dumps_indent2(&route);
+    route_txt.push_str("\n");
+    neon_fs::write_text(neon_fs::join2(out.as_str(), "profile-route.json").as_str(), route_txt.as_str());
+
+    let mut req: Vec<neon_json::Field> = Vec::new();
+    req.push(neon_json::field("created_at", neon_json::jstr(neon_fs::utc_now().as_str())));
+    req.push(neon_json::field("skill", neon_json::jstr("neon-genie")));
+    req.push(neon_json::field("authority", neon_json::jstr("advisory_only")));
+    req.push(neon_json::field("grants_execution", neon_json::jbool(false)));
+    if text.len() > 0 {
+        req.push(neon_json::field("text", neon_json::jstr(text.as_str())));
+    } else {
+        req.push(neon_json::field("text", neon_json::Json::Null));
+    }
+    if brief.len() > 0 {
+        let rel = neon_fs::rel_to(brief.as_str(), root.as_str());
+        req.push(neon_json::field("brief", neon_json::jstr(rel.as_str())));
+    } else {
+        req.push(neon_json::field("brief", neon_json::Json::Null));
+    }
+    let mut selj: Vec<neon_json::Json> = Vec::new();
+    let mut i: usize = 0;
+    while i < profiles.len() {
+        selj.push(neon_json::jstr(profiles[i].as_str()));
+        i = i + 1;
+    }
+    req.push(neon_json::field("selected_profiles", neon_json::Json::Arr(selj)));
+    req.push(neon_json::field("note", neon_json::jstr("Packaging scaffold only — product judgment is Hermes + SKILL.md")));
+    if brief.len() > 0 && neon_fs::is_file(brief.as_str()) {
+        neon_fs::copy_file(brief.as_str(), neon_fs::join2(out.as_str(), "brief.yaml").as_str());
+        req.push(neon_json::field("brief_copied", neon_json::jstr("brief.yaml")));
+    }
+    let mut req_txt = neon_json::dumps_indent2(&neon_json::Json::Obj(req));
+    req_txt.push_str("\n");
+    neon_fs::write_text(neon_fs::join2(out.as_str(), "request.json").as_str(), req_txt.as_str());
+
+    let mut packets_arg = String::new();
+    if packet_flag.len() > 0 {
+        let mut packet = String::from(packet_flag.as_str());
+        if !neon_fs::is_abs(packet.as_str()) {
+            packet = neon_fs::join2(root.as_str(), packet.as_str());
+        }
+        if !neon_fs::is_file(packet.as_str()) {
+            fail("NG-PKG-020", neon_str::cat2("packet not found: ", packet.as_str()).as_str(), 1);
+        }
+        let dest = neon_fs::join2(out.as_str(), neon_str::basename(packet.as_str()).as_str());
+        if neon_fs::abs_path(packet.as_str()).as_str() != neon_fs::abs_path(dest.as_str()).as_str() {
+            neon_fs::copy_file(packet.as_str(), dest.as_str());
+        }
+        packets_arg = dest;
+        if validate {
+            let mut t = String::from(packet_type.as_str());
+            if t.len() == 0 { t = String::from("opportunity"); }
+            let vcmd = neon_str::cat4(" do validate --packet ", neon_str::shell_quote(dest.as_str()).as_str(), " --type ", t.as_str());
+            if py_cli(root.as_str(), vcmd.as_str()) != 0 {
+                fail("NG-SCHEMA-010", "validate failed", 1);
+            }
+        }
+    }
+
+    let receipt_path = neon_fs::join2(out.as_str(), "run-receipt.json");
+    let mut rargs = neon_str::cat4(" do receipt --profiles ", neon_str::join_str(&profiles, ",").as_str(), " --status PROPOSED --promotion-state RAW_SIGNAL --out ", neon_str::shell_quote(receipt_path.as_str()).as_str());
+    if packets_arg.len() > 0 {
+        rargs.push_str(" --packet ");
+        rargs.push_str(neon_str::shell_quote(packets_arg.as_str()).as_str());
+    }
+    if brief.len() > 0 {
+        rargs.push_str(" --brief ");
+        rargs.push_str(neon_str::shell_quote(brief.as_str()).as_str());
+    }
+    if py_cli(root.as_str(), rargs.as_str()) != 0 {
+        fail("NG-PKG-021", "receipt failed", 1);
+    }
+
+    let py = neon_fs::python_exe();
+    let env_script = neon_fs::join2(neon_fs::join2(root.as_str(), "scripts").as_str(), "build_envelope.py");
+    let mut summary = String::from("do run scaffold");
+    if text.len() > 0 {
+        summary = String::from(text.as_str());
+    } else if brief.len() > 0 {
+        summary = neon_str::cat2("brief:", neon_str::basename(brief.as_str()).as_str());
+    }
+    let mut ecmd = neon_str::cat4(
+        neon_str::shell_quote(py.as_str()).as_str(), " ",
+        neon_str::shell_quote(env_script.as_str()).as_str(),
+        neon_str::cat4(" --out-dir ", neon_str::shell_quote(out.as_str()).as_str(), " --summary ", neon_str::shell_quote(summary.as_str()).as_str()).as_str(),
+    );
+    if brief.len() > 0 {
+        ecmd.push_str(" --brief ");
+        ecmd.push_str(neon_str::shell_quote(brief.as_str()).as_str());
+    }
+    if system(ecmd.as_str()) != 0 {
+        fail("NG-SCHEMA-011", "envelope failed", 1);
+    }
+    write_hermes_next(out.as_str(), &profiles, "");
+    let env = neon_json::parse(neon_fs::read_text(neon_fs::join2(out.as_str(), "run-envelope.json").as_str()).as_str());
+    println("PASS: packaging run scaffold");
+    print("  out: ");
+    println(out.as_str());
+    print("  profiles: ");
+    println(neon_str::join_str(&profiles, ", ").as_str());
+    print("  envelope: run-envelope.json (");
+    print(neon_json::as_str(&neon_json::json_get(&env, "run_id")).as_str());
+    println(")");
+    println("  next: open HERMES_NEXT.md — judgment remains in Hermes + SKILL.md");
+}

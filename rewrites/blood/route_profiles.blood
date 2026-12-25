@@ -1,0 +1,414 @@
+// Blood port of scripts/route_profiles.py
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+
+fn has_flag(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == flag {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn flag_val(flag: &str) -> String {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        let a = args_get(i);
+        if a == flag {
+            if i + 1 < n {
+                return String::from(args_get(i + 1));
+            }
+        }
+        let pref = neon_str::cat2(flag, "=");
+        if a.starts_with(pref.as_str()) {
+            return neon_str::slice_from(a, pref.len());
+        }
+        i = i + 1;
+    }
+    String::new()
+}
+
+fn push_unique(v: &mut Vec<String>, item: &str) {
+    let n = v.len();
+    let mut i: usize = 0;
+    while i < n {
+        if v[i].as_str() == item {
+            return;
+        }
+        i = i + 1;
+    }
+    v.push(String::from(item));
+}
+
+fn contains_owned(v: &Vec<String>, item: &str) -> bool {
+    let n = v.len();
+    let mut i: usize = 0;
+    while i < n {
+        if v[i].as_str() == item {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn weak_trigger(trig: &str) -> bool {
+    trig == "name" || trig == "hook" || trig == "buyer" || trig == "costs" || trig == "boards" || trig == "grants"
+}
+
+fn match_profile(lower: &str, triggers: Vec<&str>) -> bool {
+    // Prefer longer phrases first, matching Python sorted(..., key=len, reverse=True)
+    let n = triggers.len();
+    let mut order: Vec<usize> = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        order.push(i);
+        i = i + 1;
+    }
+    i = 0;
+    while i < n {
+        let mut j = i + 1;
+        while j < n {
+            if triggers[order[j]].len() > triggers[order[i]].len() {
+                let tmp = order[i];
+                order[i] = order[j];
+                order[j] = tmp;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < n {
+        let trig = triggers[order[i]];
+        if weak_trigger(trig) {
+            if neon_str::word_boundary_find(lower, trig) {
+                return true;
+            }
+        } else if lower.contains(trig) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn match_profiles(text: &str) -> Vec<String> {
+    let lower = neon_str::lower_ascii(text);
+    let mut matched: Vec<String> = Vec::new();
+
+    let mut t: Vec<&str> = Vec::new();
+    t.push("product audit"); t.push("app design"); t.push("game design"); t.push("system design");
+    t.push("feature coherence"); t.push("product boundary"); t.push("product architecture"); t.push("product packet");
+    if match_profile(lower.as_str(), t) { matched.push(String::from("product_architecture")); }
+
+    t = Vec::new();
+    t.push("new venture"); t.push("unmet need"); t.push("market opportunity"); t.push("blocked transition");
+    t.push("opportunity mining"); t.push("weak signal"); t.push("roadmap"); t.push("business idea");
+    t.push("go into business"); t.push("for myself"); t.push("self-employed"); t.push("side project");
+    t.push("launch my"); t.push("turn my idea"); t.push("app idea"); t.push("product idea");
+    t.push("what should i build"); t.push("where do i start"); t.push("next steps for my idea"); t.push("how do i approach");
+    if match_profile(lower.as_str(), t) { matched.push(String::from("opportunity_mining")); }
+
+    t = Vec::new();
+    t.push("many portals"); t.push("repeated handoffs"); t.push("incompatible systems");
+    t.push("coordination problem"); t.push("fragmentation"); t.push("defrag");
+    if match_profile(lower.as_str(), t) { matched.push(String::from("fragmentation")); }
+
+    t = Vec::new();
+    t.push("zero capital"); t.push("first cash"); t.push("immediate executable"); t.push("constrained launch");
+    t.push("zero option"); t.push("zero-option"); t.push("no capital"); t.push("limited money");
+    t.push("limited resources"); t.push("limited capital"); t.push("between jobs"); t.push("bootstrapped");
+    t.push("no budget"); t.push("can't afford"); t.push("cannot afford"); t.push("first revenue"); t.push("make money from");
+    if match_profile(lower.as_str(), t) { matched.push(String::from("zero_option")); }
+
+    t = Vec::new();
+    t.push("agent workflow"); t.push("delegated outcome"); t.push("automation"); t.push("x402");
+    t.push("machine services"); t.push("agentic");
+    if match_profile(lower.as_str(), t) { matched.push(String::from("agentic_services")); }
+
+    t = Vec::new();
+    t.push("pricing"); t.push("buyer"); t.push("revenue"); t.push("costs");
+    t.push("market pressure"); t.push("business model"); t.push("commercial");
+    if match_profile(lower.as_str(), t) { matched.push(String::from("commercial")); }
+
+    t = Vec::new();
+    t.push("grants"); t.push("boards"); t.push("philanthropy"); t.push("competitive research");
+    t.push("current external facts"); t.push("evidence intelligence"); t.push("market facts");
+    if match_profile(lower.as_str(), t) { matched.push(String::from("evidence_intelligence")); }
+
+    t = Vec::new();
+    t.push("name"); t.push("hook"); t.push("pitch language"); t.push("public framing");
+    t.push("shareability"); t.push("memetic");
+    if match_profile(lower.as_str(), t) { matched.push(String::from("memetic")); }
+
+    t = Vec::new();
+    t.push("client audit"); t.push("cost of inaction"); t.push("diagnostic package");
+    t.push("implementation offer"); t.push("audit delivery");
+    if match_profile(lower.as_str(), t) { matched.push(String::from("audit_delivery")); }
+
+    t = Vec::new();
+    t.push("build plan"); t.push("engineering readiness"); t.push("execution packet");
+    t.push("wayfinder handoff"); t.push("wayfinder");
+    if match_profile(lower.as_str(), t) { matched.push(String::from("wayfinder_handoff")); }
+
+    t = Vec::new();
+    t.push("capital sprint"); t.push("annual fund"); t.push("donation drive"); t.push("membership drive");
+    t.push("fundraising deadline"); t.push("501c3 campaign"); t.push("501(c)(3)"); t.push("impact object");
+    t.push("donor sprint"); t.push("nonprofit capital"); t.push("raise money by deadline");
+    if match_profile(lower.as_str(), t) { matched.push(String::from("capital_sprint")); }
+
+    matched
+}
+
+fn preferred_from_yamlish(text: &str) -> Vec<String> {
+    let lines = neon_str::split_lines(text);
+    let mut out: Vec<String> = Vec::new();
+    let mut in_block = false;
+    let n = lines.len();
+    let mut i: usize = 0;
+    while i < n {
+        let line = lines[i].as_str();
+        if !in_block {
+            let trimmed = neon_str::ltrim(line);
+            if trimmed.as_str().starts_with("preferred_profiles") {
+                let rest = neon_str::slice_from(trimmed.as_str(), 18);
+                let r2 = neon_str::ltrim(rest.as_str());
+                if r2.as_str().starts_with(":") {
+                    in_block = true;
+                    let inline = neon_str::trim(neon_str::slice_from(r2.as_str(), 1).as_str());
+                    if inline.as_str().starts_with("[") && inline.as_str().ends_with("]") {
+                        let inner = neon_str::substr(inline.as_str(), 1, inline.len() - 1);
+                        let parts = neon_str::split_char(neon_str::trim(inner.as_str()).as_str(), ',');
+                        let mut p: usize = 0;
+                        while p < parts.len() {
+                            let item = neon_str::strip_quotes(parts[p].as_str());
+                            if item.len() > 0 {
+                                out.push(item);
+                            }
+                            p = p + 1;
+                        }
+                        return out;
+                    }
+                }
+            }
+            i = i + 1;
+            continue;
+        }
+        // in block: YAML list items
+        let t = neon_str::trim(line);
+        if t.as_str().starts_with("-") {
+            let mut body = neon_str::trim(neon_str::slice_from(t.as_str(), 1).as_str());
+            body = neon_str::strip_quotes(body.as_str());
+            // Python regex: [a-z0-9_]+
+            let mut ok = body.len() > 0;
+            let mut k: usize = 0;
+            while k < body.len() {
+                let c = body.as_str()[k];
+                let good = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+                if !good {
+                    ok = false;
+                    break;
+                }
+                k = k + 1;
+            }
+            if ok {
+                out.push(body);
+                i = i + 1;
+                continue;
+            }
+        }
+        if t.len() > 0 && !(line.starts_with(" ") || line.starts_with("\t")) {
+            break;
+        }
+        if t.len() > 0 && !neon_str::ltrim(line).as_str().starts_with("-") {
+            break;
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn ensure_privacy(profiles: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if !contains_owned(&profiles, "core") {
+        out.push(String::from("core"));
+    }
+    let n = profiles.len();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(String::from(profiles[i].as_str()));
+        i = i + 1;
+    }
+    if !contains_owned(&out, "privacy") {
+        let mut rebuilt: Vec<String> = Vec::new();
+        i = 0;
+        let mut inserted = false;
+        while i < out.len() {
+            rebuilt.push(String::from(out[i].as_str()));
+            if out[i].as_str() == "core" && !inserted {
+                rebuilt.push(String::from("privacy"));
+                inserted = true;
+            }
+            i = i + 1;
+        }
+        return rebuilt;
+    }
+    out
+}
+
+fn json_str_list(items: &Vec<String>) -> neon_json::Json {
+    let mut arr: Vec<neon_json::Json> = Vec::new();
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        arr.push(neon_json::jstr(items[i].as_str()));
+        i = i + 1;
+    }
+    neon_json::Json::Arr(arr)
+}
+
+fn known_profiles(root: &str) -> Vec<String> {
+    let mut known: Vec<String> = Vec::new();
+    let mp = neon_fs::manifest_path(root);
+    if !neon_fs::is_file(mp.as_str()) {
+        return known;
+    }
+    let text = neon_fs::read_text(mp.as_str());
+    if !neon_json::parse_ok(text.as_str()) {
+        return known;
+    }
+    let man = neon_json::parse(text.as_str());
+    let items = neon_json::arr_items(&neon_json::json_get(&man, "profiles"));
+    let n = items.len();
+    let mut i: usize = 0;
+    while i < n {
+        known.push(neon_json::as_str(&items[i]));
+        i = i + 1;
+    }
+    known
+}
+
+fn main() {
+    if has_flag("-h") || has_flag("--help") {
+        println("usage: route_profiles.py [-h] (--text TEXT | --request REQUEST) [--json]");
+        println("                         [--auto-evidence]");
+        println("");
+        println("Route Neon Genie profiles");
+        println("");
+        println("options:");
+        println("  -h, --help         show this help message and exit");
+        println("  --text TEXT        Free-text request");
+        println("  --request REQUEST  Path to request brief (yaml/text)");
+        println("  --json             Emit JSON");
+        println("  --auto-evidence    Note evidence_intelligence auto-load when external facts likely (default on)");
+        return;
+    }
+    let text_arg = flag_val("--text");
+    let req_arg = flag_val("--request");
+    if text_arg.len() == 0 && req_arg.len() == 0 {
+        eprintln("usage: route_profiles.py [-h] (--text TEXT | --request REQUEST) [--json]");
+        eprintln("                         [--auto-evidence]");
+        eprintln("route_profiles.py: error: one of the arguments --text --request is required");
+        process_exit(2);
+    }
+    let root = neon_fs::skill_root();
+    let mut preferred: Vec<String> = Vec::new();
+    let mut text = String::new();
+    if req_arg.len() > 0 {
+        if !neon_fs::is_file(req_arg.as_str()) {
+            eprint("FAIL: request not found: ");
+            eprintln(req_arg.as_str());
+            process_exit(1);
+        }
+        text = neon_fs::read_text(req_arg.as_str());
+        preferred = preferred_from_yamlish(text.as_str());
+    } else {
+        text = text_arg;
+    }
+    let triggered = match_profiles(text.as_str());
+    let mut selected: Vec<String> = Vec::new();
+    push_unique(&mut selected, "core");
+    push_unique(&mut selected, "privacy");
+    let mut i: usize = 0;
+    while i < preferred.len() {
+        push_unique(&mut selected, preferred[i].as_str());
+        i = i + 1;
+    }
+    i = 0;
+    while i < triggered.len() {
+        push_unique(&mut selected, triggered[i].as_str());
+        i = i + 1;
+    }
+    let known = known_profiles(root.as_str());
+    let mut unknown: Vec<String> = Vec::new();
+    if known.len() > 0 {
+        let mut filtered: Vec<String> = Vec::new();
+        i = 0;
+        while i < selected.len() {
+            if contains_owned(&known, selected[i].as_str()) {
+                filtered.push(String::from(selected[i].as_str()));
+            } else {
+                unknown.push(String::from(selected[i].as_str()));
+            }
+            i = i + 1;
+        }
+        selected = filtered;
+    }
+    selected = ensure_privacy(selected);
+
+    let mut triggered_out: Vec<String> = Vec::new();
+    i = 0;
+    while i < triggered.len() {
+        if triggered[i].as_str() != "core" {
+            triggered_out.push(String::from(triggered[i].as_str()));
+        }
+        i = i + 1;
+    }
+
+    let mut notes: Vec<String> = Vec::new();
+    if !contains_owned(&selected, "evidence_intelligence") {
+        notes.push(String::from("evidence_intelligence auto-loads at runtime when external facts improve the result"));
+    }
+    if unknown.len() > 0 {
+        notes.push(neon_str::cat2("ignored unknown profiles: ", neon_str::join_str(&unknown, ", ").as_str()));
+    }
+
+    if has_flag("--json") {
+        let mut def: Vec<String> = Vec::new();
+        def.push(String::from("core"));
+        def.push(String::from("privacy"));
+        let mut fields: Vec<neon_json::Field> = Vec::new();
+        fields.push(neon_json::field("default", json_str_list(&def)));
+        fields.push(neon_json::field("preferred_profiles", json_str_list(&preferred)));
+        fields.push(neon_json::field("triggered", json_str_list(&triggered_out)));
+        fields.push(neon_json::field("selected", json_str_list(&selected)));
+        fields.push(neon_json::field("notes", json_str_list(&notes)));
+        fields.push(neon_json::field("authority", neon_json::jstr("advisory_only")));
+        println(neon_json::dumps_indent2(&neon_json::Json::Obj(fields)).as_str());
+    } else {
+        println("Neon Genie profile route (advisory)");
+        print("  selected: ");
+        println(neon_str::join_str(&selected, ", ").as_str());
+        if preferred.len() > 0 {
+            print("  preferred: ");
+            println(neon_str::join_str(&preferred, ", ").as_str());
+        }
+        if triggered_out.len() > 0 {
+            print("  triggered: ");
+            println(neon_str::join_str(&triggered_out, ", ").as_str());
+        }
+        i = 0;
+        while i < notes.len() {
+            print("  note: ");
+            println(notes[i].as_str());
+            i = i + 1;
+        }
+    }
+}

@@ -1,0 +1,256 @@
+// Blood port of scripts/hermes_runtime_smoke.py
+// Nested check/doctor/behavioral stay on the Python neon_genie.py CLI.
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+
+fn has_flag(flag: &str) -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == flag { return true; }
+        i = i + 1;
+    }
+    false
+}
+
+fn flag_val(flag: &str) -> String {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        let a = args_get(i);
+        if a == flag {
+            if i + 1 < n { return String::from(args_get(i + 1)); }
+        }
+        let pref = neon_str::cat2(flag, "=");
+        if a.starts_with(pref.as_str()) {
+            return neon_str::slice_from(a, pref.len());
+        }
+        i = i + 1;
+    }
+    String::new()
+}
+
+fn hub_prefix(s: &str) -> bool {
+    s.starts_with("references/") || s.starts_with("templates/") || s.starts_with("scripts/")
+        || s.starts_with("assets/") || s.starts_with("examples/")
+}
+
+fn extract_hub_paths(skill: &str) -> Vec<String> {
+    let text = neon_str::replace_all(skill, "\\", "/");
+    let n = text.len();
+    let mut found: Vec<String> = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        // look for prefixes
+        let rest = neon_str::slice_from(text.as_str(), i);
+        if hub_prefix(rest.as_str()) {
+            let left_ok = i == 0 || {
+                let c = text.as_str()[i - 1];
+                c == ']' || c == '(' || c == '`' || c == ' ' || c == '\t' || c == '\n' || c == '"' || c == '\''
+            };
+            if left_ok {
+                let mut j = i;
+                while j < n {
+                    let c = text.as_str()[j];
+                    if c == ' ' || c == '\t' || c == '\n' || c == ')' || c == '`' || c == '"' || c == '\'' || c == '<' || c == '>' {
+                        break;
+                    }
+                    j = j + 1;
+                }
+                let mut href = neon_str::substr(text.as_str(), i, j);
+                while href.len() > 0 {
+                    let last = href.as_str()[href.len() - 1];
+                    if last == '.' || last == ',' || last == ';' || last == ':' {
+                        href = neon_str::substr(href.as_str(), 0, href.len() - 1);
+                    } else {
+                        break;
+                    }
+                }
+                let mut exists = false;
+                let mut k: usize = 0;
+                while k < found.len() {
+                    if found[k].as_str() == href.as_str() { exists = true; }
+                    k = k + 1;
+                }
+                if !exists && href.len() > 0 {
+                    found.push(href);
+                }
+                i = j;
+                continue;
+            }
+        }
+        i = i + 1;
+    }
+    neon_fs::sort_strings(&mut found);
+    found
+}
+
+fn copy_hub(root: &str, dest: &str) -> Vec<String> {
+    let skill = neon_fs::read_text(neon_fs::join2(root, "SKILL.md").as_str());
+    let paths = extract_hub_paths(skill.as_str());
+    let mut missing: Vec<String> = Vec::new();
+    let n = paths.len();
+    let mut i: usize = 0;
+    while i < n {
+        if !neon_fs::is_file(neon_fs::join2(root, paths[i].as_str()).as_str()) {
+            missing.push(String::from(paths[i].as_str()));
+        }
+        i = i + 1;
+    }
+    if missing.len() > 0 {
+        eprint("NG-RUNTIME-020: hub refs missing");
+        process_exit(1);
+    }
+    neon_fs::mkdir_p(dest);
+    neon_fs::write_text(neon_fs::join2(dest, "SKILL.md").as_str(), skill.as_str());
+    i = 0;
+    while i < n {
+        let src = neon_fs::join2(root, paths[i].as_str());
+        let dst = neon_fs::join2(dest, paths[i].as_str());
+        neon_fs::copy_file(src.as_str(), dst.as_str());
+        i = i + 1;
+    }
+    paths
+}
+
+fn ensure_behavioral(root: &str, hub: &str) {
+    let extras = [
+        "scripts/check_behavioral_invariants.py",
+        "scripts/hermes_runtime_smoke.py",
+        "scripts/paths.py",
+        "scripts/neon_genie.py",
+        "scripts/doctor.py",
+    ];
+    let mut i: usize = 0;
+    while i < 5 {
+        let src = neon_fs::join2(root, extras[i]);
+        if neon_fs::is_file(src.as_str()) {
+            neon_fs::copy_file(src.as_str(), neon_fs::join2(hub, extras[i]).as_str());
+        }
+        i = i + 1;
+    }
+    let src_b = neon_fs::join2(root, "evals/behavioral");
+    if neon_fs::is_dir(src_b.as_str()) {
+        let dest = neon_fs::join2(hub, "examples/evals/behavioral");
+        if neon_fs::path_exists(dest.as_str()) {
+            neon_fs::rm_rf(dest.as_str());
+        }
+        neon_fs::mkdir_p(neon_str::dirname(dest.as_str()).as_str());
+        neon_fs::copy_tree(src_b.as_str(), dest.as_str());
+        let alt = neon_fs::join2(hub, "evals/behavioral");
+        if neon_fs::path_exists(alt.as_str()) {
+            neon_fs::rm_rf(alt.as_str());
+        }
+        neon_fs::mkdir_p(neon_str::dirname(alt.as_str()).as_str());
+        let cmd = neon_str::cat4("ln -s ", neon_str::shell_quote(neon_fs::abs_path(dest.as_str()).as_str()).as_str(), " ", neon_str::shell_quote(alt.as_str()).as_str());
+        if system(cmd.as_str()) != 0 {
+            neon_fs::copy_tree(src_b.as_str(), alt.as_str());
+        }
+    }
+}
+
+fn tail500(s: &str) -> String {
+    if s.len() <= 500 { String::from(s) } else { neon_str::slice_from(s, s.len() - 500) }
+}
+
+fn run_capture_both(cmd: &str, out_path: &str, err_path: &str) -> i32 {
+    let full = neon_str::cat4(cmd, " > ", neon_str::shell_quote(out_path).as_str(), neon_str::cat3(" 2> ", neon_str::shell_quote(err_path).as_str(), "").as_str());
+    system(full.as_str())
+}
+
+fn print_help() {
+    println("usage: hermes_runtime_smoke.py [-h] [--out OUT] [--hermes] [--root ROOT]");
+}
+
+fn main() {
+    if has_flag("-h") || has_flag("--help") {
+        print_help();
+        return;
+    }
+    let mut root = flag_val("--root");
+    if root.len() == 0 {
+        root = neon_fs::skill_root();
+    }
+    root = neon_fs::abs_path(root.as_str());
+    let mut out_dir = flag_val("--out");
+    if out_dir.len() == 0 {
+        out_dir = neon_fs::join2(root.as_str(), "out/neon-genie/runtime-smoke");
+    } else if !neon_fs::is_abs(out_dir.as_str()) {
+        out_dir = neon_fs::join2(root.as_str(), out_dir.as_str());
+    }
+    neon_fs::mkdir_p(out_dir.as_str());
+
+    let hub_dir = neon_fs::join2(out_dir.as_str(), "hub-layout");
+    if neon_fs::path_exists(hub_dir.as_str()) {
+        neon_fs::rm_rf(hub_dir.as_str());
+    }
+    let files = copy_hub(root.as_str(), hub_dir.as_str());
+    ensure_behavioral(root.as_str(), hub_dir.as_str());
+
+    let mut steps: Vec<neon_json::Json> = Vec::new();
+    let py = neon_fs::python_exe();
+    let names = ["check", "behavioral", "doctor"];
+    let behavioral_out = neon_fs::join2(out_dir.as_str(), "behavioral-report.json");
+    let mut ok = true;
+    let mut failed = String::new();
+    let mut si: usize = 0;
+    while si < 3 {
+        let stdout_p = neon_fs::tmp_path("sm-out");
+        let stderr_p = neon_fs::tmp_path("sm-err");
+        let mut args = String::from(" do check");
+        if si == 1 {
+            args = neon_str::cat4(" do behavioral --suite --out ", neon_str::shell_quote(behavioral_out.as_str()).as_str(), "", "");
+        } else if si == 2 {
+            args = String::from(" do doctor");
+        }
+        let cmd = neon_str::cat4(
+            "cd ", neon_str::shell_quote(hub_dir.as_str()).as_str(), " && ",
+            neon_str::cat4(neon_str::shell_quote(py.as_str()).as_str(), " scripts/neon_genie.py", args.as_str(), "").as_str(),
+        );
+        let code = run_capture_both(cmd.as_str(), stdout_p.as_str(), stderr_p.as_str());
+        let mut step: Vec<neon_json::Field> = Vec::new();
+        step.push(neon_json::field("name", neon_json::jstr(names[si])));
+        step.push(neon_json::field("exit", neon_json::jnum_i(code)));
+        step.push(neon_json::field("stdout_tail", neon_json::jstr(tail500(neon_fs::read_text(stdout_p.as_str()).as_str()).as_str())));
+        step.push(neon_json::field("stderr_tail", neon_json::jstr(tail500(neon_fs::read_text(stderr_p.as_str()).as_str()).as_str())));
+        steps.push(neon_json::Json::Obj(step));
+        if code != 0 {
+            ok = false;
+            failed = String::from(names[si]);
+            si = 3;
+        } else {
+            si = si + 1;
+        }
+    }
+
+    let mut hub: Vec<neon_json::Field> = Vec::new();
+    hub.push(neon_json::field("mode", neon_json::jstr("hub_layout")));
+    hub.push(neon_json::field("hub_files", neon_json::jnum_i((files.len() + 1) as i32)));
+    hub.push(neon_json::field("steps", neon_json::Json::Arr(steps)));
+    hub.push(neon_json::field("ok", neon_json::jbool(ok)));
+    if !ok {
+        hub.push(neon_json::field("failed_step", neon_json::jstr(failed.as_str())));
+    }
+
+    let mut report: Vec<neon_json::Field> = Vec::new();
+    report.push(neon_json::field("skill", neon_json::jstr("neon-genie")));
+    report.push(neon_json::field("root", neon_json::jstr(root.as_str())));
+    report.push(neon_json::field("hub_layout", neon_json::Json::Obj(hub)));
+    let report_json = neon_json::Json::Obj(report);
+    let report_path = neon_fs::join2(out_dir.as_str(), "runtime-smoke-report.json");
+    let mut text = neon_json::dumps_indent2(&report_json);
+    text.push_str("\n");
+    neon_fs::write_text(report_path.as_str(), text.as_str());
+
+    let mut summary: Vec<neon_json::Field> = Vec::new();
+    summary.push(neon_json::field("ok", neon_json::jbool(ok)));
+    summary.push(neon_json::field("report", neon_json::jstr(report_path.as_str())));
+    println(neon_json::dumps_indent2(&neon_json::Json::Obj(summary)).as_str());
+
+    if !ok {
+        eprintln("FAIL: NG-RUNTIME-021: hub-layout smoke failed");
+        process_exit(1);
+    }
+    println("PASS: runtime smoke (hub layout)");
+}

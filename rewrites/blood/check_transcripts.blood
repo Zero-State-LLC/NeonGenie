@@ -1,0 +1,243 @@
+// Blood port of scripts/check_transcripts.py
+mod neon_str;
+mod neon_fs;
+
+fn has_flag_val(flag: &str) -> String {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        let a = args_get(i);
+        if a == flag {
+            if i + 1 < n {
+                return String::from(args_get(i + 1));
+            }
+        }
+        let pref = neon_str::cat2(flag, "=");
+        if a.starts_with(pref.as_str()) {
+            return neon_str::slice_from(a, pref.len());
+        }
+        i = i + 1;
+    }
+    String::new()
+}
+
+fn wants_help() -> bool {
+    let n = args_count();
+    let mut i = 1;
+    while i < n {
+        if args_get(i) == "-h" || args_get(i) == "--help" {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn parse_frontmatter_ok(text: &str) -> bool {
+    text.starts_with("---\n") && neon_str::find_from(text, "\n---\n", 4) >= 0
+}
+
+fn frontmatter_block(text: &str) -> String {
+    let end = neon_str::find_from(text, "\n---\n", 4);
+    if end < 0 {
+        return String::new();
+    }
+    neon_str::substr(text, 4, end as usize)
+}
+
+fn meta_has(meta: &str, key: &str) -> bool {
+    let lines = neon_str::split_lines(meta);
+    let n = lines.len();
+    let mut i: usize = 0;
+    let prefix = neon_str::cat2(key, ":");
+    while i < n {
+        let line = lines[i].as_str();
+        if line.starts_with(prefix.as_str()) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn meta_get(meta: &str, key: &str) -> String {
+    let lines = neon_str::split_lines(meta);
+    let n = lines.len();
+    let mut i: usize = 0;
+    let prefix = neon_str::cat2(key, ":");
+    while i < n {
+        let line = lines[i].as_str();
+        if line.starts_with(prefix.as_str()) {
+            return neon_str::trim(neon_str::slice_from(line, prefix.len()).as_str());
+        }
+        i = i + 1;
+    }
+    String::new()
+}
+
+fn has_claim_label(text: &str) -> bool {
+    neon_str::word_boundary_find(text, "OBSERVED")
+        || neon_str::word_boundary_find(text, "INFERRED")
+        || neon_str::word_boundary_find(text, "SPECULATIVE")
+        || neon_str::word_boundary_find(text, "NOT_COMPUTABLE")
+}
+
+fn check_file(path: &str, errors: &mut Vec<String>) {
+    let name = neon_str::basename(path);
+    let text = neon_fs::read_text(path);
+    if !parse_frontmatter_ok(text.as_str()) {
+        errors.push(neon_str::cat2(name.as_str(), ": missing YAML frontmatter"));
+        return;
+    }
+    let meta = frontmatter_block(text.as_str());
+    let mut keys: Vec<&str> = Vec::new();
+    keys.push("id");
+    keys.push("scenario");
+    keys.push("profiles");
+    keys.push("research_mode");
+    keys.push("expected_promotion_max");
+    let mut k: usize = 0;
+    while k < keys.len() {
+        if !meta_has(meta.as_str(), keys[k]) {
+            errors.push(neon_str::cat4(name.as_str(), ": frontmatter missing ", keys[k], ""));
+        }
+        k = k + 1;
+    }
+    let mut sections: Vec<&str> = Vec::new();
+    sections.push("## OPEN");
+    sections.push("## ALIGN");
+    sections.push("## ASCEND");
+    sections.push("## CLEAR");
+    sections.push("## SEAL");
+    k = 0;
+    while k < sections.len() {
+        if !text.as_str().contains(sections[k]) {
+            errors.push(neon_str::cat4(name.as_str(), ": missing section ", sections[k], ""));
+        }
+        k = k + 1;
+    }
+    if !has_claim_label(text.as_str()) {
+        errors.push(neon_str::cat2(name.as_str(), ": no claim labels OBSERVED|INFERRED|SPECULATIVE|NOT_COMPUTABLE"));
+    }
+    let mode = neon_str::lower_ascii(meta_get(meta.as_str(), "research_mode").as_str());
+    if mode.as_str() == "offline" {
+        let lines = neon_str::split_lines(text.as_str());
+        let mut li: usize = 0;
+        while li < lines.len() {
+            let line = lines[li].as_str();
+            let low = neon_str::lower_ascii(line);
+            if low.as_str().contains("forbidden") || low.as_str().contains("cannot") || low.as_str().contains("must not") || low.as_str().contains("gate") {
+                li = li + 1;
+                continue;
+            }
+            if low.as_str().contains("model prior") && line.contains("OBSERVED") && line.contains("— `OBSERVED`") {
+                let clip = if line.len() > 80 { neon_str::substr(line, 0, 80) } else { String::from(line) };
+                errors.push(neon_str::cat4(name.as_str(), ": offline claim invents OBSERVED from model prior: ", neon_str::trim(clip.as_str()).as_str(), ""));
+            }
+            let low2 = neon_str::lower_ascii(line);
+            let from_prior_obs = (neon_str::find(low2.as_str(), "from model prior") >= 0 && line.contains("`OBSERVED`"))
+                || (line.contains("`OBSERVED`") && neon_str::find(low2.as_str(), "from model prior") >= 0);
+            if from_prior_obs {
+                if !low2.as_str().contains("not") && !low2.as_str().contains("forbidden") {
+                    errors.push(neon_str::cat2(name.as_str(), ": offline claim invents OBSERVED from model prior"));
+                }
+            }
+            li = li + 1;
+        }
+    }
+    let low_all = neon_str::lower_ascii(text.as_str());
+    if !text.as_str().contains("advisory_only") && !low_all.as_str().contains("advisory only") {
+        errors.push(neon_str::cat2(name.as_str(), ": SEAL/body should state advisory_only"));
+    }
+    if neon_str::find(text.as_str(), "sensitivity:") >= 0 {
+        // look for sensitivity: private with optional spaces
+        let mut found_priv = false;
+        let lines = neon_str::split_lines(text.as_str());
+        let mut li: usize = 0;
+        while li < lines.len() {
+            let low = neon_str::lower_ascii(lines[li].as_str());
+            if neon_str::find(low.as_str(), "sensitivity:") >= 0 && neon_str::find(low.as_str(), "private") >= 0 {
+                found_priv = true;
+            }
+            li = li + 1;
+        }
+        if found_priv && !text.as_str().contains("DataRequest") && !low_all.as_str().contains("data_request") {
+            if !text.as_str().contains("blocks_promotion") {
+                errors.push(neon_str::cat2(name.as_str(), ": private sensitivity without DataRequest-like block"));
+            }
+        }
+    }
+    if low_all.as_str().contains("wayfinder") && !text.as_str().contains("product_intent_changes_require_neon_genie_review") {
+        let profiles = meta_get(meta.as_str(), "profiles");
+        if profiles.as_str().contains("wayfinder_handoff") {
+            errors.push(neon_str::cat2(name.as_str(), ": wayfinder handoff should set product_intent_changes_require_neon_genie_review"));
+        }
+    }
+}
+
+fn main() {
+    if wants_help() {
+        println("usage: check_transcripts.py [-h] [--dir DIR]");
+        println("");
+        println("Check golden prose transcripts");
+        println("");
+        println("options:");
+        println("  -h, --help  show this help message and exit");
+        println("  --dir DIR   Transcripts directory");
+        return;
+    }
+    let root = neon_fs::skill_root();
+    let mut dir_arg = has_flag_val("--dir");
+    let tdir = if dir_arg.len() == 0 {
+        neon_fs::join2(neon_fs::evals_dir(root.as_str()).as_str(), "transcripts")
+    } else if dir_arg.as_str().starts_with("/") {
+        dir_arg
+    } else {
+        neon_fs::join2(root.as_str(), dir_arg.as_str())
+    };
+    if !neon_fs::is_dir(tdir.as_str()) {
+        eprint("FAIL: transcripts dir missing: ");
+        eprintln(tdir.as_str());
+        process_exit(1);
+    }
+    let files_all = neon_fs::list_glob_ext(tdir.as_str(), ".md");
+    let mut files: Vec<String> = Vec::new();
+    let mut i: usize = 0;
+    while i < files_all.len() {
+        let name = neon_str::basename(files_all[i].as_str());
+        if name.as_str() != "README.md" && name.as_str() != "rubric.md" {
+            files.push(String::from(files_all[i].as_str()));
+        }
+        i = i + 1;
+    }
+    if files.len() < 3 {
+        eprint("FAIL: expected at least 3 transcripts, found ");
+        eprintln(int_to_string(files.len() as i32));
+        process_exit(1);
+    }
+    let mut errors: Vec<String> = Vec::new();
+    i = 0;
+    while i < files.len() {
+        check_file(files[i].as_str(), &mut errors);
+        i = i + 1;
+    }
+    if errors.len() > 0 {
+        eprintln("FAIL: transcript checks");
+        i = 0;
+        while i < errors.len() {
+            eprint("  - ");
+            eprintln(errors[i].as_str());
+            i = i + 1;
+        }
+        process_exit(1);
+    }
+    print("PASS: transcript checks (");
+    print(int_to_string(files.len() as i32));
+    println(" files)");
+    i = 0;
+    while i < files.len() {
+        print("  - ");
+        println(neon_str::basename(files[i].as_str()).as_str());
+        i = i + 1;
+    }
+}

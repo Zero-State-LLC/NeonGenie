@@ -1,0 +1,117 @@
+// Lineage IDs and hashes matching scripts/lineage.py
+mod neon_str;
+mod neon_fs;
+mod neon_json;
+
+fn utc_now() -> String {
+    neon_fs::utc_now()
+}
+
+fn sha256_file(path: &str) -> String {
+    neon_str::cat2("sha256:", neon_fs::sha256_file(path).as_str())
+}
+
+fn sha256_json(v: &neon_json::Json) -> String {
+    let blob = neon_json::dumps_compact_sorted_utf8(v);
+    neon_str::cat2("sha256:", neon_fs::sha256_text(blob.as_str()).as_str())
+}
+
+fn new_id(prefix: &str) -> String {
+    neon_str::cat3(prefix, "_", neon_fs::uuid_hex12().as_str())
+}
+
+fn run_id() -> String {
+    new_id("ng_run")
+}
+
+fn request_id() -> String {
+    new_id("ng_req")
+}
+
+fn sanitize_kind(kind: &str) -> String {
+    let lower = neon_str::lower_ascii(kind);
+    let mut o = String::new();
+    let n = lower.len();
+    let mut i: usize = 0;
+    let mut prev_us = false;
+    while i < n {
+        let c = lower.as_str()[i];
+        let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        if ok {
+            o.push_str(char_to_string(c));
+            prev_us = false;
+        } else if !prev_us {
+            o.push_str("_");
+            prev_us = true;
+        }
+        i = i + 1;
+    }
+    // strip leading/trailing _
+    let t = o.as_str();
+    let mut a: usize = 0;
+    while a < t.len() && t[a] == '_' {
+        a = a + 1;
+    }
+    let mut b = t.len();
+    while b > a && t[b - 1] == '_' {
+        b = b - 1;
+    }
+    if a >= b {
+        String::from("artifact")
+    } else {
+        neon_str::substr(t, a, b)
+    }
+}
+
+fn artifact_id(kind: &str) -> String {
+    let safe = sanitize_kind(kind);
+    new_id(neon_str::cat2("ng_", safe.as_str()).as_str())
+}
+
+fn skill_version(root: &str) -> String {
+    let p = neon_fs::version_path(root);
+    if neon_fs::is_file(p.as_str()) {
+        neon_str::trim(neon_fs::read_text(p.as_str()).as_str())
+    } else {
+        String::from("0.0.0")
+    }
+}
+
+fn guess_artifact_type(path: &str) -> String {
+    let name = neon_str::lower_ascii(neon_str::basename(path).as_str());
+    if neon_str::find(name.as_str(), "run-envelope") >= 0 { return String::from("run_envelope"); }
+    if neon_str::find(name.as_str(), "run-receipt") >= 0 { return String::from("run_receipt"); }
+    if neon_str::find(name.as_str(), "recipe-summary") >= 0 { return String::from("recipe_summary"); }
+    if neon_str::find(name.as_str(), "profile-route") >= 0 { return String::from("profile_route"); }
+    if neon_str::find(name.as_str(), "data-request") >= 0 { return String::from("data_request"); }
+    if neon_str::find(name.as_str(), "wayfinder") >= 0 { return String::from("wayfinder_execution_packet"); }
+    if neon_str::find(name.as_str(), "product-packet") >= 0 { return String::from("product_packet"); }
+    if neon_str::find(name.as_str(), "opportunity") >= 0 { return String::from("opportunity_packet"); }
+    if neon_str::find(name.as_str(), "zero-option") >= 0 { return String::from("zero_option_packet"); }
+    if neon_str::find(name.as_str(), "fragmentation") >= 0 { return String::from("fragmentation_packet"); }
+    if neon_str::find(name.as_str(), "commercial") >= 0 { return String::from("commercial_simulation"); }
+    if neon_str::find(name.as_str(), "agentic") >= 0 { return String::from("agentic_service_graph"); }
+    if neon_str::find(name.as_str(), "memetic") >= 0 { return String::from("memetic_pressure_packet"); }
+    if neon_str::find(name.as_str(), "audit") >= 0 { return String::from("audit_delivery_packet"); }
+    if neon_str::find(name.as_str(), "evidence") >= 0 { return String::from("evidence_intelligence_packet"); }
+    if name.as_str().ends_with(".json") {
+        return String::from("json_artifact");
+    }
+    String::from("file")
+}
+
+fn primary_preference() -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    v.push(String::from("product_packet"));
+    v.push(String::from("opportunity_packet"));
+    v.push(String::from("zero_option_packet"));
+    v.push(String::from("fragmentation_packet"));
+    v.push(String::from("commercial_simulation"));
+    v.push(String::from("agentic_service_graph"));
+    v.push(String::from("audit_delivery_packet"));
+    v.push(String::from("evidence_intelligence_packet"));
+    v.push(String::from("memetic_pressure_packet"));
+    v.push(String::from("wayfinder_execution_packet"));
+    v.push(String::from("run_receipt"));
+    v
+}
